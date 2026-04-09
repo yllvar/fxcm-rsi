@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+venv/
+ENV/
+env/
+
+# Logs and results  
+logs/
+results/
+*.log
+
+# Environment
+.env
+.env.local
+.env.*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data
+data/
+History/
+
+# Binaries
+*.exe
+*.7z
+*.zip
+*.tar
+*.tar.gz
