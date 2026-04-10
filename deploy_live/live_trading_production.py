@@ -114,9 +114,10 @@ CHECK_INTERVAL = 300
 
 # v3.5 strategy thresholds (April 10, 2026)
 # CHANGES FROM v3.4:
-# 1. ADX thresholds raised for high volatility market
-# 2. ADX_STRONG_TREND: 25 → 40 (more selective trend entries)
-# 3. ADX_RANGE: 20 → 25 (more range mode opportunities)
+# 1. ADX thresholds raised for high volatility market (40/25)
+# 2. Position size: 100K units (was 1K)
+# 3. Max positions: 3 (prevents over-trading)
+# 4. Trailing stop: Full close at +15 (demo can't do partial)
 ADX_STRONG_TREND = 40  # Trend following when ADX > 40
 ADX_RANGE = 25  # RSI reversal when ADX < 25
 LEVEL_DISTANCE_PIPS = 25  # Max distance to level
@@ -127,6 +128,7 @@ URL = os.environ.get('FXCM_URL', 'www.fxcorporate.com/Hosts.jsp')
 CONNECTION = os.environ.get('FXCM_CONNECTION', 'Demo')
 
 PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'USD/CHF']  # Removed NZD/USD (losing)
+MAX_OPEN_POSITIONS = 3  # Global max positions limit
 
 
 class RSILiveTrader:
@@ -708,11 +710,8 @@ class RSILiveTrader:
             trading_settings = login_rules.trading_settings_provider
             base_unit_size = trading_settings.get_base_unit_size(instrument, account)
             
-            # Kelly criterion position sizing (safe growth)
-            equity = float(account.equity)
-            kelly_size = (equity * COMPOUND_PCT / 100) / 1000  # Safe lot size
-            amount = min(base_unit_size, kelly_size * 1000)  # Cap at Kelly size
-            amount = max(amount, 1000)  # Minimum 1K
+            # Fixed position sizing (100K units - increased from 1K)
+            amount = 100000  # Fixed 100K units per trade
             
             pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
             
@@ -785,6 +784,12 @@ class RSILiveTrader:
     def check_signals(self):
         """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY"""
         results = []
+        
+        # Check global position limit
+        all_positions = self.get_open_positions()
+        if len(all_positions) >= MAX_OPEN_POSITIONS:
+            logger.info(f"⚠️ Max positions reached ({MAX_OPEN_POSITIONS}), skipping signal check")
+            return results
         
         for instrument in PAIRS:
             logger.info(f"\n--- Checking {instrument} ---")
@@ -956,15 +961,14 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: SL HIT {pnl_pips:.1f} pips - CLOSING POSITION")
                     self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                 elif pnl_pips >= TRAIL_ACTIVATE_PIPS:
-                    # v3.4 TRAILING STOP: Close 50% at +15, move SL to breakeven on remaining
-                    logger.info(f"{instrument}: TRAILING ACTIVATED +{pnl_pips:.1f} pips - Closing 50%, SL to breakeven")
-                    # Close 50% at current price
-                    self.close_position(instrument, trade.amount // 2, direction, trade, pnl_pips)
-                    # The remaining 50% will have its SL hit at breakeven (+0 pips) if price retraces
-                    # This effectively locks in profit + protects remaining position
+                    # v3.5 FIXED TRAILING: Full close at +15 pips (demo account can't do partial)
+                    # Removed partial close (50%) - demo account requires min 1000 units
+                    logger.info(f"{instrument}: TRAILING ACTIVATED +{pnl_pips:.1f} pips - FULL CLOSE")
+                    self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                 elif pnl_pips >= SCALE_OUT_PIPS:
-                    logger.info(f"{instrument}: Scale-out zone +{pnl_pips:.1f} pips - CLOSING 50%")
-                    self.close_position(instrument, trade.amount // 2, direction, trade, pnl_pips)
+                    # Scale-out at +30 (full close since demo can't do partial)
+                    logger.info(f"{instrument}: Scale-out zone +{pnl_pips:.1f} pips - FULL CLOSE")
+                    self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                 else:
                     logger.info(f"{instrument}: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f})")
                     

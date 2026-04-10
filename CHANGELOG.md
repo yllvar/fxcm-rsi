@@ -4,7 +4,7 @@ All notable changes to the live trading system will be documented in this file.
 
 ## [3.5.0] - 2026-04-10
 
-### Key Changes - High Volatility ADX Thresholds
+### Key Changes - High Volatility ADX Thresholds + Position Sizing Fix
 
 **Root Cause:** Current market has ADX 50-80 (vs historical 25-35), causing strategy to operate in transition zone where it doesn't trade effectively.
 
@@ -18,9 +18,13 @@ All notable changes to the live trading system will be documented in this file.
    - Trade range mode when ADX <= 25 (calm market)
    - More RSI reversal opportunities
 
-3. **Removed Option 3 (Volatility TP/SL)**
-   - Testing showed it hurt performance (especially USD/CHF)
-   - Complexity not justified
+3. **Position Sizing**: 1K → 100K units
+
+4. **Max Positions**: Added global limit of 3 positions
+
+5. **Trailing Stop Fix**: Full close at +15 pips (demo can't do partial)
+   - Demo account error: "Quantity fraction size violated: 1000"
+   - Changed from 50% close to full close
 
 ### Test Results (Jan-Apr 2026)
 | Config | Trades | Win Rate | Pips |
@@ -35,7 +39,9 @@ All notable changes to the live trading system will be documented in this file.
 ```python
 ADX_STRONG_TREND = 40  # Raised from 25
 ADX_RANGE = 25         # Raised from 20
-LEVEL_DISTANCE_PIPS = 25
+POSITION_SIZE = 100000  # Fixed 100K units
+MAX_POSITIONS = 3      # Global limit
+TRAIL_ACTIVATE_PIPS = 15  # Full close at +15 (was 50%)
 ```
 
 ---
