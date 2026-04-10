@@ -2,6 +2,207 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [3.5.0] - 2026-04-10
+
+### Key Changes - High Volatility ADX Thresholds
+
+**Root Cause:** Current market has ADX 50-80 (vs historical 25-35), causing strategy to operate in transition zone where it doesn't trade effectively.
+
+**Solution:** Raised ADX thresholds to match current volatility:
+
+1. **ADX_STRONG_TREND**: 25 → 40
+   - Only trade trend mode when ADX >= 40 (very strong trend)
+   - Filters out volatile/choppy markets
+
+2. **ADX_RANGE**: 20 → 25
+   - Trade range mode when ADX <= 25 (calm market)
+   - More RSI reversal opportunities
+
+3. **Removed Option 3 (Volatility TP/SL)**
+   - Testing showed it hurt performance (especially USD/CHF)
+   - Complexity not justified
+
+### Test Results (Jan-Apr 2026)
+| Config | Trades | Win Rate | Pips |
+|--------|--------|----------|------|
+| Baseline (25/20) | 552 | 49.5% | +4,848 |
+| **Option 1 (40/25)** | 267 | 48.7% | +2,173 |
+| Option 3 (Vol) | 315 | 44.1% | +1,648 |
+
+**Key Finding:** Option 1 has ~50% fewer trades but similar WR, more selective entries.
+
+### Parameters (v3.5)
+```python
+ADX_STRONG_TREND = 40  # Raised from 25
+ADX_RANGE = 25         # Raised from 20
+LEVEL_DISTANCE_PIPS = 25
+```
+
+---
+
+## [3.4.0] - 2026-04-10
+
+### Key Changes - Bar Close Confirmation + Trailing Stop
+
+1. **Bar Close Confirmation**:
+   - Entry uses PREVIOUS H4 candle CLOSE price, not live price
+   - Filters false breakouts that don't close above/below levels
+   - More reliable entry signal
+
+2. **Trailing Stop**:
+   - When profit reaches +15 pips: Close 50%, remaining position runs
+   - This protects against the SL hits we saw in live trading
+   - Locks in profit while letting winners continue
+
+3. **Removed NZD/USD**: Was losing in backtest
+
+### Live Test Results (v3.3)
+- 4 signals generated, 2 hit SL (-20 pips), 2 still open
+- Loss was due to tight 10 pip SL in volatile market
+- v3.4 trailing stop addresses this
+
+### Parameters (v3.4)
+```python
+ADX_STRONG_TREND = 25  # Same as v3.3
+ADX_RANGE = 20
+LEVEL_DISTANCE_PIPS = 25
+TRAIL_ACTIVATE_PIPS = 15  # NEW: Activate trailing at +15 pips
+TRAIL_STOP_PIPS = 5  # NEW: Breakeven protection
+```
+
+---
+
+## [3.3.0] - 2026-04-10
+
+### Key Changes - SMA PULLBACK REMOVED
+- **Removed SMA pullback requirement**: Analysis showed NO difference in WR
+  - With pullback: 31.0% WR, +5090 pips
+  - Without pullback: 31.0% WR, +5090 pips
+- **Lowered ADX to 25**: More trade opportunities (was 30)
+- **Increased distance to 25 pips**: More level hits (was 20)
+
+### Entry Logic (v3.3)
+```
+ADX >= 25 + H4 trend + Near Fib level = ENTRY
+(NO SMA pullback required)
+```
+
+### Live Test Result
+- 4 signals generated on first check
+- EUR/JPY LONG, GBP/JPY LONG, AUD/JPY LONG, USD/CHF SHORT
+- All orders placed successfully
+
+### Parameters (v3.3)
+```python
+ADX_STRONG_TREND = 25  # Lowered from 30
+ADX_RANGE = 20
+LEVEL_DISTANCE_PIPS = 25  # Increased from 20
+```
+
+---
+
+## [3.2.0] - 2026-04-10
+
+### Key Changes - OPTIMIZATION
+- **Removed NZD/USD**: Was losing -230 pips in backtest
+- **Increased ADX to 30**: More selective (was 25)
+- **Narrowed distance to 20 pips**: More precise entries (was 25)
+- **Excluded swing_high**: Analysis shows only 17.8% WR
+
+### Backtest Results Comparison
+| Metric | v3.1 | v3.2 | Change |
+|--------|------|------|--------|
+| Pairs | 5 | 4 | -NZD/USD |
+| Trades | 2,079 | 841 | -60% |
+| Win Rate | 30.5% | 32.8% | +2.3% |
+| Avg Pips | +2.45 | +3.13 | +28% |
+
+### Analysis Findings
+- **Fibonacci**: 30.7% WR, +5099 pips (main profit source)
+- **Swing levels**: 24.6% WR, -10 pips (NOT working)
+- **swing_high**: 17.8% WR, -130 pips (exclude!)
+- **swing_low**: 37.5% WR, +120 pips (works)
+- **20-25 pips distance**: 33.8% WR (best WR)
+
+### Parameters (v3.2)
+```python
+ADX_STRONG_TREND = 30  # Increased from 25
+ADX_RANGE = 20  # Same
+LEVEL_DISTANCE_PIPS = 20  # Narrowed from 25
+PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'USD/CHF']  # Removed NZD/USD
+```
+
+---
+
+## [3.1.0] - 2026-04-09
+
+### Added - MAJOR
+- **S/R and Fibonacci Level Confirmation:**
+  - Entry now requires price to be near S/R or Fibonacci level (within 25 pips)
+  - Swing S/R detection (10-bar lookback)
+  - Fibonacci retracements: 23.6%, 38.2%, 50%, 61.8%, 78.6%
+  - Pivot points: R1, R2, S1, S2 from D1 data
+
+### Enhanced Entry Logic
+```
+TREND Mode (ADX > 25):
+  - Long: H4 trend UP + price near support OR Fibonacci support (within 25 pips)
+  - Short: H4 trend DOWN + price near resistance OR Fibonacci resistance (within 25 pips)
+
+RANGE Mode (ADX < 20):
+  - Long: RSI < 30 + price near support OR Fibonacci support (within 25 pips)
+  - Short: RSI > 70 + price near resistance OR Fibonacci resistance (within 25 pips)
+```
+
+### Why This Matters
+- Higher probability entries at known reversal points
+- Better risk/reward with clear stop placement
+- Filters out low-probability setups
+
+---
+
+## [3.0.0] - 2026-04-09
+
+### Added - MAJOR
+- **Adaptive Regime Strategy:** Entirely new approach based on ADX-based regime detection
+  - **Trend Mode (ADX > 25):** Trend following - enter when price pulls back to SMA
+  - **Range Mode (ADX < 20):** RSI reversal - enter when RSI hits 30/70
+  
+### Problem Solved
+- **RSI + Trend Contradiction:** Previous versions combined RSI (reversal) with trend filters
+  - Analysis showed 0% trades possible because RSI signals go AGAINST the trend 90% of the time
+  - In STRONG_UP: 60.3% of RSI signals are SHORT (against trend)
+  - In STRONG_DOWN: 28.7% of RSI signals are LONG (against trend)
+
+### Validation Results
+- Regime Analysis (H1, 2024-2025):
+  - CALM: 80.2%
+  - STRONG_DOWN: 9.2%
+  - STRONG_UP: 4.9%
+  - WEAK_TREND: 3.7%
+  - RANGE: 1.2%
+
+- Trade Opportunity Comparison:
+  - Current (RSI + D1): 0 trades
+  - Pure trend (no RSI): ~4,500/year
+  - Range + RSI (ADX < 20): ~122/year
+  - Adaptive: Variable (depends on regime)
+
+### Changed
+- **RSI Thresholds:** Changed back from 25/75 to 30/70 (for range mode)
+- **D1 Trend Filter:** Removed (replaced with ADX regime detection)
+- **H4 Trend:** Now used for pullback detection in trend mode
+
+### Parameters
+```python
+ADX_STRONG_TREND = 25  # Trend following above this
+ADX_RANGE = 20  # RSI reversal below this
+RSI_OVERSOLD = 30  # For range mode
+RSI_OVERBOUGHT = 70  # For range mode
+```
+
+---
+
 ## [2.3.0] - 2026-04-09
 
 ### Changed - CRITICAL

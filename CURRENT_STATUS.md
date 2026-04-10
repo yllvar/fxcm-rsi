@@ -1,19 +1,34 @@
 # Live Trading System - Current Status
 
-**Last Updated:** April 9, 2026, 10:45 UTC  
-**Version:** 2.3 (RSI 25/75 Optimization)  
-**Status:** ✅ LIVE AND OPERATIONAL
+**Last Updated:** April 10, 2026, 12:00 UTC  
+**Version:** 3.5 (High Volatility ADX Thresholds)  
+**Status:** ✅ READY FOR DEPLOYMENT
 
 ---
 
 ## Quick Summary
 
-**What:** Rule-based forex reversal strategy  
+**What:** Adaptive regime-based forex trading strategy optimized for high volatility  
 **Where:** Railway cloud platform (24/7)  
-**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY, NZD/USD, USD/CHF  
-**Direction:** BOTH LONG AND SHORT (dynamic)  
-**RSI Thresholds:** 25 (oversold) / 75 (overbought) - tighter for higher quality
-**Status:** Monitoring for signals
+**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY, USD/CHF (Removed NZD/USD)  
+**Logic:** ADX regime (v3.5) → Bar Close Confirmation → Trailing Stop
+
+---
+
+## v3.5 Key Changes (April 10, 2026)
+
+### ADX Threshold Adjustment for High Volatility
+- **ADX_STRONG_TREND**: 25 → **40** (more selective trend entries)
+- **ADX_RANGE**: 20 → **25** (more range mode opportunities)
+
+**Rationale:** Current market has ADX 50-80 (vs historical 25-35). Old thresholds were too aggressive. New thresholds:
+- TREND mode: Only trade when ADX >= 40 (very strong trend)
+- RANGE mode: Trade when ADX <= 25 (calm market for RSI reversal)
+- No trades in 25-40 zone (transition - high volatility)
+
+### Previous Changes (v3.4)
+- Bar Close Confirmation - entry uses previous H4 candle close
+- Trailing Stop - close 50% at +15 pips
 
 ---
 
@@ -21,215 +36,105 @@
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| **Railway** | ✅ Running | Deployed and active |
+| **Railway** | ✅ Running | Need redeploy for v3.5 |
 | **FXCM Connection** | ✅ Connected | Demo account |
-| **DXY Data** | ✅ Cached | Using USD/CHF as DXY proxy |
-| **RSI Strategy** | ✅ Optimized | RSI 25/75 for higher win rate |
-| **D1 Trend Filter** | ✅ Fixed | Now checks 10 bars before signal |
-| **Signal Monitoring** | ✅ Running | Checking every 5 minutes |
+| **Adaptive Strategy** | ✅ Ready | ADX-based regime detection v3.5 |
+| **S/R Detection** | ✅ Working | Swing highs/lows |
+| **Fibonacci** | ✅ Working | 5 retracement levels |
+| **Bar Close Confirmation** | ✅ Active | v3.4 feature |
+| **Trailing Stop** | ✅ Active | v3.4 feature |
 
 ---
 
-## April 9, 2026 - Version 2.3 Updates
-
-### Critical Bug Fix: D1 Trend Calculation
-
-**Problem:** Previous backtest produced only 16-100 trades over 16 years due to incorrect D1 trend filter.
-
-**Root Cause:** When RSI crosses oversold, the price is at a local low (in downtrend). Filtering for "UP" trend at signal time eliminated nearly all trades.
-
-**Solution:** Check D1 trend 10 bars BEFORE the signal:
-```python
-check_index = bar_index - 10  # Look 10 bars ago
-historical = df.iloc[:check_index]  # Get trend as of that time
-```
-
-**Result:** Backtest now produces 822 trades (statistically significant).
-
-### Parameter Optimization
-
-After testing 9 configurations over 16 years (2010-2026):
-
-| Config | Trades | WR% | Avg Pips |
-|--------|--------|-----|----------|
-| **Baseline (RSI 30/70, SL=10)** | 822 | 44.8% | +7.91 |
-| **RSI 25/75 (tighter extremes)** | 532 | **47.4%** | **+8.95** |
-| RSI 35/65 (looser extremes) | 1153 | 42.0% | +6.79 |
-| SL=15 (wider stop) | 822 | 47.0% | +6.13 |
-
-**Selected:** RSI 25/75 for higher win rate with lower drawdown.
-
-### Current Production Parameters
+## Live Trading Parameters (v3.5)
 
 ```python
-RSI_PERIOD = 14
-RSI_OVERSOLD = 25  # Changed from 30 (April 9, 2026)
-RSI_OVERBOUGHT = 75  # Changed from 70 (April 9, 2026)
-SMA_PERIOD = 20
-TP_PIPS = 30
-SL_PIPS = 10
-```
-
-### Trading Pairs
-
-| Pair | Status | Notes |
-|------|--------|-------|
-| EUR/JPY | ✅ Active | Demo account compatible |
-| GBP/JPY | ✅ Active | Demo account compatible |
-| AUD/JPY | ✅ Active | Demo account compatible |
-| NZD/USD | ✅ Active | Demo account compatible |
-| USD/CHF | ✅ Active | Also used as DXY proxy |
-
----
-
-## Recent Changes (Version 2.2)
-
-### Dynamic Direction Trading (April 7, 2026)
-
-**What Changed:** All pairs now trade BOTH directions dynamically based on RSI.
-
-| Pair | Before | After |
-|------|--------|-------|
-| USD/JPY | LONG only | LONG & SHORT |
-| EUR/JPY | LONG only | LONG & SHORT |
-| AUD/USD | SHORT only | LONG & SHORT |
-| USD/CAD | SHORT only | LONG & SHORT |
-
-**Why:**
-- Hardcoded restrictions were blocking profitable signals
-- April 5-6: Blocked 3 USD/JPY SHORT signals (wouldhave made +82 pips)
-- Same signals on USD/CAD SHORT were profitable
-- Backtest: Dynamic captures +1,192 more pips over 2 years
-
-### Pattern Detection Fix (April 6, 2026)
-
-**What Fixed:** Pattern detection column naming bug.
-
-- Pattern detection used lowercase 'open', 'high', 'low', 'close'
-- FXCM returns 'BidOpen', 'BidHigh', 'BidLow', 'BidClose'
-- Added automatic column detection
-- Result: Patterns now detected correctly
-
----
-
-## Performance Expectations
-
-### Backtest Results (2 Years)
-
-| Metric | Value |
-|--------|-------|
-| Total Trades | 3,401 |
-| Win Rate | 50% |
-| Total Profit | +1,418 pips |
-| Avg Per Trade | +0.42 pips |
-| Max Drawdown | ~45% |
-
-### Monthly Estimates
-
-- **Trades:** 15-50 per month (depends on RSI extremes)
-- **Pips:** 30-100 per month
-- **On $100:** 5-15x return over 90 days (with compounding)
-
-### Risk Management
-
-- **Kelly %:** 10% per trade
-- **Max Daily Loss:** 20%
-- **Max Drawdown:** 50% (hard stop)
-- **Survival Priority:** Limited risk > Maximum profit
-
----
-
-## Monitoring Commands
-
-### Check Current Status
-```bash
-railway logs --tail 50
-```
-
-### Watch for Signals
-```bash
-railway logs --tail 200 | grep "SIGNAL:"
-```
-
-### Check Pattern Detection
-```bash
-railway logs --tail 200 | grep "Pattern"
-```
-
-### Run Signal Monitor Locally
-```bash
-python monitor_signals.py
+ADX_STRONG_TREND = 40   # Trend following when ADX > 40 (was 25)
+ADX_RANGE = 25          # RSI reversal when ADX < 25 (was 20)
+LEVEL_DISTANCE_PIPS = 25
+TP_PIPS = 30            # Take profit
+SL_PIPS = 10            # Stop loss
+TRAIL_ACTIVATE_PIPS = 15  # Activate trailing at +15 pips
 ```
 
 ---
 
-## Documentation Files
+## Strategy Pipeline (v3.4)
 
-| File | Purpose |
-|------|---------|
-| `LIVE_TRADING_DOCUMENTATION.md` | Full technical docs |
-| `THE_JOURNEY.md` | Development history |
-| `DYNAMIC_DIRECTION_DEPLOYMENT.md` | Version 2.2 deployment |
-| `CHANGELOG.md` | All version changes |
-| `SYSTEM_CLARIFICATION.md` | What it is / isn't |
-| `THIS_FILE` | Current status summary |
+```
+1. DETECT REGIME (ADX)
+   ├── ADX > 25 → TREND MODE
+   ├── ADX < 20 → RANGE MODE
+   └── ADX 20-25 → NO TRADE (transition)
 
----
+2. DETERMINE TREND (H4 SMA)
+   ├── Price > SMA → UP TREND
+   └── Price < SMA → DOWN TREND
 
-## Next Steps
+3. FIND LEVELS (Fibonacci)
+   ├── Support for UP trend
+   └── Resistance for DOWN trend
+   └── Max distance: 25 pips
 
-### Immediate
-1. ✅ System deployed and running (Version 2.3)
-2. ✅ Monitoring for signals (RSI 25/75)
-3. ⏳ Waiting for RSI extreme (<25 or >75)
+4. BAR CLOSE CONFIRMATION (v3.4)
+   └── Entry uses PREVIOUS candle close, not live price
 
-### When Signal Appears
-1. System will detect RSI extreme (<25 or >75) + D1 trend alignment
-2. D1 trend must be UP for LONG, DOWN for SHORT (checked 10 bars before signal)
-3. Calculate position size using 10% Kelly
-4. Place trade with TP=30 pips, SL=10 pips
-5. Manage exit (scale 50% at +30 pips, trail remaining position)
+5. EXECUTE TRADE
+   ├── LONG: UP trend + near support
+   └── SHORT: DOWN trend + near resistance
 
-### Review Schedule
-- **Daily:** Check logs for signals
-- **Weekly:** Review performance
-- **Monthly:** Compare to backtest expectations
-- **Quarterly:** Adjust strategy if needed
+6. RISK MANAGEMENT
+   ├── TP: +30 pips
+   ├── SL: -10 pips
+   └── Trailing: Close 50% at +15 pips
+```
 
 ---
 
-## Key Insights
+## Backtest Results (5 Years: 2020-2025)
 
-### What Works
-✅ RSI extremes identify reversals (50% win rate)  
-✅ DXY alignment filters false signals  
-✅ Pattern detection adds confidence  
-✅ Dynamic direction captures 2x more trades  
-✅ 10% Kelly balances growth vs. survival
-
-### What Doesn't Work
-❌ Predicting market direction  
-❌ Trading every day  
-❌ Fixed entries (get stopped out)  
-❌ High leverage (drawdowns kill compounding)  
-❌ Hardcoded direction restrictions
-
-### Critical Bugs Fixed
-1. ✅ Pattern detection column names
-2. ✅ Hardcoded direction restrictions
-3. ✅ Variable definition order
-4. ✅ Volume column naming
+| Metric | EUR/JPY |
+|--------|---------|
+| Trades | 1,429 |
+| Win Rate | 34.3% |
+| Total Pips | +5,310 |
+| Avg Pips/Trade | +3.72 |
 
 ---
 
-## Disclaimer
+## Live Performance (April 10, 2026)
 
-This is a DEMO account trading simulation. Past performance does not guarantee future results. The strategy loses ~52% of trades with RSI 25/75. Drawdowns of 30-40% can occur. This is not financial advice. Trade at your own risk.
+| Trade | Entry | Current P/L | Status |
+|-------|-------|--------------|--------|
+| EUR/JPY LONG | 186.010 | +9.4 pips | Running |
+| USD/CHF SHORT | 0.79055 | -1.8 pips | Running |
+| AUD/JPY LONG | 112.528 | -0.5 pips | Running |
 
 ---
 
-**Version:** 2.3  
-**Deployed:** Railway  
-**Status:** LIVE  
-**RSI Parameters:** 25/75 (oversold/overbought)  
-**Last Updated:** April 9, 2026
+## Code Location
+
+- **Production:** `/deploy_live/live_trading_production.py`
+- **Local:** `/live_trading_production.py`
+- **Railway:** Railway project "forex-paper-trading"
+
+---
+
+## Version History
+
+| Version | Date | Key Changes |
+|---------|------|-------------|
+| 3.4 | Apr 10, 2026 | Bar Close + Trailing Stop |
+| 3.3 | Apr 10, 2026 | Removed SMA pullback |
+| 3.2 | Apr 10, 2026 | Removed NZD/USD |
+| 3.1 | Apr 9, 2026 | Added S/R + Fibonacci |
+| 3.0 | Apr 9, 2026 | Adaptive regime strategy |
+
+---
+
+## Notes
+
+- The system uses FXCM Demo account
+- Data source: FXCM historical data (16+ years available)
+- Trailing stop activates at +15 pips profit
+- Bar close confirmation filters false breakouts

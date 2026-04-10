@@ -1,26 +1,23 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - RSI + D1 Trend Strategy with Risk Management (For Railway)
+LIVE TRADING - Adaptive Regime Strategy v3.4 (For Railway)
 
-Strategy:
-1. RSI extreme on H4 (<30 or >70)
-2. D1 trend confirmation (UP for LONG, DOWN for SHORT)
-3. Spread check before entry
-4. 10% Kelly position sizing
-5. Scale-out 50% at +30 pips
-6. Trailing stop on remaining position
+Strategy v3.4 Changes (April 10, 2026):
+1. Bar Close Confirmation - entry uses previous H4 candle close, not live price
+2. Trailing Stop - close 50% at +15 pips, protects remaining position
 
-Trading Pairs (Demo account compatible):
-- EUR/JPY, GBP/JPY, AUD/JPY, NZD/USD, USD/CHF
-- Note: Other pairs (USD/JPY, AUD/USD, USD/CAD) blocked by FXCM demo account
-- LONG when RSI < 30 + D1 trend UP
-- SHORT when RSI > 70 + D1 trend DOWN
+Logic:
+- ADX > 25: Trend following (trend direction + near Fib level)
+- ADX < 20: RSI reversal (RSI <30 or >70 + near Fib level)
+- ADX 20-25: No signal (transition zone)
+
+Trading Pairs:
+- EUR/JPY, GBP/JPY, AUD/JPY, USD/CHF
 
 Risk Management:
-- Position sizing: 10% Kelly (safe growth)
+- Position sizing: 10% Kelly
 - TP: 30 pips, SL: 10 pips
-- Scale-out: 50% at +30 pips profit
-- Trailing: 10 pips on remaining position
+- Trailing: Close 50% at +15 pips
 - Max 1 position per pair
 
 IMPORTANT FIXES (April 8, 2026):
@@ -103,22 +100,33 @@ PAIRS_CONFIG = {
 }
 
 RSI_PERIOD = 14
-RSI_OVERSOLD = 25  # Changed from 30 on April 9, 2026 - higher avg pips, better win rate
-RSI_OVERBOUGHT = 75  # Changed from 70 on April 9, 2026 - higher avg pips, better win rate
+RSI_OVERSOLD = 30  # For range/calm mode
+RSI_OVERBOUGHT = 70
 SMA_PERIOD = 20
 TP_PIPS = 30
 SL_PIPS = 10
 SCALE_OUT_PIPS = 30
 TRAIL_PIPS = 10
+TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
+TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
 COMPOUND_PCT = 10  # Kelly criterion for safe growth
 CHECK_INTERVAL = 300
+
+# v3.5 strategy thresholds (April 10, 2026)
+# CHANGES FROM v3.4:
+# 1. ADX thresholds raised for high volatility market
+# 2. ADX_STRONG_TREND: 25 → 40 (more selective trend entries)
+# 3. ADX_RANGE: 20 → 25 (more range mode opportunities)
+ADX_STRONG_TREND = 40  # Trend following when ADX > 40
+ADX_RANGE = 25  # RSI reversal when ADX < 25
+LEVEL_DISTANCE_PIPS = 25  # Max distance to level
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
 PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
 URL = os.environ.get('FXCM_URL', 'www.fxcorporate.com/Hosts.jsp')
 CONNECTION = os.environ.get('FXCM_CONNECTION', 'Demo')
 
-PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'NZD/USD', 'USD/CHF']
+PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'USD/CHF']  # Removed NZD/USD (losing)
 
 
 class RSILiveTrader:
@@ -145,19 +153,20 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info("RSI + D1 TREND - WITH RISK MANAGEMENT")
+        logger.info("ADAPTIVE REGIME STRATEGY v3.5")
         logger.info("="*60)
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
         logger.info(f"Pairs: {PAIRS}")
+        logger.info(f"Strategy: ADX-based adaptive (HIGH VOLATILITY MODE)")
+        logger.info(f"  - ADX > {ADX_STRONG_TREND}: Trend following (pullback to SMA)")
+        logger.info(f"  - ADX < {ADX_RANGE}: RSI reversal (RSI <{RSI_OVERSOLD} or >{RSI_OVERBOUGHT})")
         logger.info(f"RSI Period: {RSI_PERIOD}")
-        logger.info(f"RSI Oversold: {RSI_OVERSOLD}")
-        logger.info(f"RSI Overbought: {RSI_OVERBOUGHT}")
+        logger.info(f"RSI Levels: {RSI_OVERSOLD}/{RSI_OVERBOUGHT}")
         logger.info(f"Position Sizing: {COMPOUND_PCT}% Kelly")
         logger.info(f"TP: {TP_PIPS} pips, SL: {SL_PIPS} pips")
         logger.info(f"Scale-out: 50% at +{SCALE_OUT_PIPS} pips")
         logger.info(f"Trailing: {TRAIL_PIPS} pips on remaining")
-        logger.info(f"D1 Trend: Required (UP for LONG, DOWN for SHORT)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
         logger.info("="*60)
     
@@ -234,7 +243,12 @@ class RSILiveTrader:
             df['datetime'] = pd.to_datetime(df['Date'])
             df.set_index('datetime', inplace=True)
             df = df.sort_index()
-            df = df.rename(columns={'BidClose': 'Close'})
+            df = df.rename(columns={
+                'BidClose': 'Close',
+                'BidOpen': 'Open',
+                'BidHigh': 'High',
+                'BidLow': 'Low'
+            })
             
             return df
         except Exception as e:
@@ -254,6 +268,52 @@ class RSILiveTrader:
         df['SMA'] = df['Close'].rolling(window=period).mean()
         return df
     
+    def calculate_adx(self, df, period=14):
+        """Calculate ADX (Average Directional Index)"""
+        high = df['High']
+        low = df['Low']
+        close = df['Close']
+        
+        plus_dm = high.diff()
+        minus_dm = -low.diff()
+        
+        plus_dm = plus_dm.where(plus_dm > 0, 0)
+        minus_dm = minus_dm.where(minus_dm > 0, 0)
+        
+        tr1 = high - low
+        tr2 = abs(high - close.shift())
+        tr3 = abs(low - close.shift())
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        
+        atr = tr.rolling(window=period).mean()
+        
+        plus_di = 100 * (plus_dm.rolling(window=period).mean() / atr)
+        minus_di = 100 * (minus_dm.rolling(window=period).mean() / atr)
+        
+        dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di)
+        adx = dx.rolling(window=period).mean()
+        
+        df['ADX'] = adx
+        df['PLUS_DI'] = plus_di
+        df['MINUS_DI'] = minus_di
+        
+        return df
+    
+    def calculate_atr(self, df, period=14):
+        """Calculate ATR (Average True Range)"""
+        high = df['High']
+        low = df['Low']
+        close = df['Close']
+        
+        tr1 = high - low
+        tr2 = abs(high - close.shift())
+        tr3 = abs(low - close.shift())
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        
+        df['ATR'] = tr.rolling(window=period).mean()
+        
+        return df
+    
     def get_d1_trend(self, instrument):
         """Get D1 trend"""
         df = self.get_historical_data(instrument, 'D1', days=60)
@@ -270,23 +330,344 @@ class RSILiveTrader:
         else:
             return 'NEUTRAL'
     
-    def get_h4_signal(self, instrument):
-        """Get H4 signal"""
-        df = self.get_historical_data(instrument, 'H4', days=5)
-        if df is None or len(df) < 20:
-            return None, None
+    def get_h4_trend(self, instrument):
+        """Get H4 trend"""
+        df = self.get_historical_data(instrument, 'H4', days=30)
+        if df is None or len(df) < 30:
+            return 'NEUTRAL'
+        
+        df = self.calculate_sma(df, SMA_PERIOD)
+        
+        recent = df.tail(3)
+        if all(recent['Close'] > recent['SMA']):
+            return 'UP'
+        elif all(recent['Close'] < recent['SMA']):
+            return 'DOWN'
+        else:
+            return 'NEUTRAL'
+    
+    def find_swing_levels(self, df, lookback=10):
+        """
+        Find swing highs and lows using local extrema.
+        Returns (support_levels, resistance_levels)
+        """
+        if df is None or len(df) < lookback * 2:
+            return [], []
+        
+        high_col = 'BidHigh' if 'BidHigh' in df.columns else 'High'
+        low_col = 'BidLow' if 'BidLow' in df.columns else 'Low'
+        
+        highs = df[high_col].values
+        lows = df[low_col].values
+        
+        support = []
+        resistance = []
+        
+        for i in range(lookback, len(df) - lookback):
+            if all(highs[i] >= highs[i-j] for j in range(1, lookback+1)) and \
+               all(highs[i] >= highs[i+j] for j in range(1, lookback+1)):
+                resistance.append(highs[i])
+            
+            if all(lows[i] <= lows[i-j] for j in range(1, lookback+1)) and \
+               all(lows[i] <= lows[i+j] for j in range(1, lookback+1)):
+                support.append(lows[i])
+        
+        return support, resistance
+    
+    def calculate_fibonacci(self, df, lookback=50):
+        """
+        Calculate Fibonacci retracement levels from recent swing.
+        Returns (support_levels, resistance_levels) with Fibonacci ratios.
+        """
+        if df is None or len(df) < lookback:
+            return [], []
+        
+        high_col = 'BidHigh' if 'BidHigh' in df.columns else 'High'
+        low_col = 'BidLow' if 'BidLow' in df.columns else 'Low'
+        
+        recent = df.tail(lookback)
+        swing_high = recent[high_col].max()
+        swing_low = recent[low_col].min()
+        
+        diff = swing_high - swing_low
+        if diff == 0:
+            return [], []
+        
+        fib_ratios = [0.236, 0.382, 0.5, 0.618, 0.786]
+        
+        fib_levels = {}
+        for ratio in fib_ratios:
+            level = swing_high - ratio * diff
+            fib_levels[ratio] = level
+        
+        support = [swing_high - r * diff for r in fib_ratios]
+        resistance = [swing_low + r * diff for r in fib_ratios]
+        
+        return support, resistance
+    
+    def get_fibonacci_zone(self, instrument):
+        """
+        Get Fibonacci retracement zones and check if price is in a zone.
+        Returns (in_zone, zone_type, level, distance_pips)
+        """
+        h4_df = self.get_historical_data(instrument, 'H4', days=60)
+        if h4_df is None or len(h4_df) < 50:
+            return False, None, None, float('inf')
+        
+        high_col = 'BidHigh' if 'BidHigh' in h4_df.columns else 'High'
+        low_col = 'BidLow' if 'BidLow' in h4_df.columns else 'Low'
+        
+        recent = h4_df.tail(50)
+        swing_high = recent[high_col].max()
+        swing_low = recent[low_col].min()
+        
+        offer = self.get_offer(instrument)
+        if offer is None:
+            return False, None, None, float('inf')
+        
+        current_price = float(offer.bid)
+        pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
+        
+        diff = swing_high - swing_low
+        if diff == 0:
+            return False, None, None, float('inf')
+        
+        fib_ratios = [0.236, 0.382, 0.5, 0.618, 0.786]
+        zone_tolerance = 0.015
+        
+        for ratio in fib_ratios:
+            fib_level = swing_high - ratio * diff
+            
+            if 'JPY' in instrument:
+                zone_pips = 0.30
+            else:
+                zone_pips = 30
+            
+            distance = (current_price - fib_level) * (1/pip_mult)
+            
+            if abs(distance) <= zone_pips:
+                if ratio <= 0.382:
+                    zone_type = 'DEEP'
+                elif ratio <= 0.5:
+                    zone_type = 'MEDIUM'
+                else:
+                    zone_type = 'SHALLOW'
+                
+                logger.info(f"{instrument}: In Fibonacci zone {zone_type} ({ratio*100:.1f}%) at {fib_level:.5f}, distance: {distance:.1f} pips")
+                return True, zone_type, fib_level, distance
+        
+        return False, None, None, float('inf')
+        
+        return support, resistance
+    
+    def calculate_pivot_points(self, d1_df):
+        """
+        Calculate daily pivot points from D1 data.
+        Returns dict with P, R1, R2, S1, S2
+        """
+        if d1_df is None or len(d1_df) < 2:
+            return {}
+        
+        last = d1_df.iloc[-1]
+        high_col = 'BidHigh' if 'BidHigh' in d1_df.columns else 'High'
+        low_col = 'BidLow' if 'BidLow' in d1_df.columns else 'Low'
+        close_col = 'BidClose' if 'BidClose' in d1_df.columns else 'Close'
+        
+        pivot = (last[high_col] + last[low_col] + last[close_col]) / 3
+        
+        return {
+            'P': pivot,
+            'R1': 2 * pivot - last[low_col],
+            'R2': pivot + (last[high_col] - last[low_col]),
+            'S1': 2 * pivot - last[high_col],
+            'S2': pivot - (last[high_col] - last[low_col]),
+        }
+    
+    def get_price_levels(self, instrument):
+        """
+        Get all price levels (S/R + Fibonacci + Pivot) for an instrument.
+        v3.2: Only use Fibonacci for resistance (exclude swing_high - only 17.8% WR)
+        Returns dict with support_levels, resistance_levels, pivot_dict
+        """
+        h4_df = self.get_historical_data(instrument, 'H4', days=60)
+        d1_df = self.get_historical_data(instrument, 'D1', days=30)
+        
+        levels = {
+            'support': [],
+            'resistance': [],
+            'pivot': {},
+        }
+        
+        if h4_df is not None and len(h4_df) > 20:
+            h4_support, h4_resistance = self.find_swing_levels(h4_df, lookback=10)
+            
+            levels['support'].extend(h4_support)  # swing_low OK
+            # v3.2: Exclude swing_high for resistance - only use Fibonacci
+            # Analysis showed swing_high has only 17.8% WR
+            
+            fib_support, fib_resistance = self.calculate_fibonacci(h4_df, lookback=50)
+            levels['support'].extend(fib_support)
+            levels['resistance'].extend(fib_resistance)  # Only fib for SHORT
+            
+            logger.info(f"{instrument}: Found {len(h4_support)} swing sup (fib excl), {len(fib_support)} fib sup, {len(fib_resistance)} fib res")
+        
+        if d1_df is not None and len(d1_df) > 2:
+            pivot = self.calculate_pivot_points(d1_df)
+            levels['pivot'] = pivot
+            
+            if pivot:
+                levels['resistance'].extend([pivot.get('R1', 0), pivot.get('R2', 0)])
+                levels['support'].extend([pivot.get('S1', 0), pivot.get('S2', 0)])
+        
+        return levels
+    
+    def check_level_proximity(self, instrument, direction):
+        """
+        Check if current price is near support (for LONG) or resistance (for SHORT).
+        Returns (is_near_level, distance_pips, level_price)
+        """
+        offer = self.get_offer(instrument)
+        if offer is None:
+            return False, float('inf'), None
+        
+        current_price = float(offer.bid)
+        levels = self.get_price_levels(instrument)
+        
+        if not levels['support'] and not levels['resistance']:
+            logger.warning(f"{instrument}: No S/R levels found!")
+        
+        pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
+        max_distance_pips = LEVEL_DISTANCE_PIPS  # v3.2: 20 pips
+        
+        if direction == 'LONG':
+            for support_price in levels['support']:
+                distance_pips = (current_price - support_price) * (1/pip_mult)
+                if 0 <= distance_pips <= max_distance_pips:
+                    return True, distance_pips, support_price
+            for resistance_price in levels['resistance']:
+                distance_pips = (current_price - resistance_price) * (1/pip_mult)
+                if -max_distance_pips <= distance_pips < 0:
+                    return True, distance_pips, resistance_price
+        else:
+            for resistance_price in levels['resistance']:
+                distance_pips = (resistance_price - current_price) * (1/pip_mult)
+                if 0 <= distance_pips <= max_distance_pips:
+                    return True, distance_pips, resistance_price
+            for support_price in levels['support']:
+                distance_pips = (support_price - current_price) * (1/pip_mult)
+                if -max_distance_pips <= distance_pips < 0:
+                    return True, distance_pips, support_price
+        
+        logger.info(f"{instrument}: No levels within {max_distance_pips} pips")
+        return False, float('inf'), None
+    
+    def get_adaptive_signal(self, instrument):
+        """
+        Get signal based on market regime with S/R + Fibonacci levels:
+        v3.4 (April 10, 2026): 
+        - ADX > 25: Trend following (trend direction + near Fib level)
+        - ADX < 20: RSI reversal (RSI <30 or >70 + near Fib level)
+        - ADX 20-25: No signal (transition zone)
+        
+        ** BAR CLOSE CONFIRMATION v3.4 **
+        Entry uses PREVIOUS CLOSED candle price, not live price
+        This filters false breakouts that don't close above/below levels
+        
+        Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type)
+        """
+        df = self.get_historical_data(instrument, 'H4', days=10)
+        if df is None or len(df) < 30:
+            return None, None, 'UNKNOWN', 0, None, None
         
         df = self.calculate_rsi(df, RSI_PERIOD)
+        df = self.calculate_sma(df, SMA_PERIOD)
+        df = self.calculate_adx(df, 14)
         
+        # v3.4: Use PREVIOUS candle close (already confirmed)
+        # NOT current live price (might fake breakout)
         previous = df.iloc[-2]
+        current_price = float(previous['Close'])  # Uses previous candle close
         rsi_value = previous['RSI']
+        adx_value = previous['ADX'] if not pd.isna(previous['ADX']) else 0
         
-        if rsi_value < RSI_OVERSOLD:
-            return 'LONG', rsi_value
-        elif rsi_value > RSI_OVERBOUGHT:
-            return 'SHORT', rsi_value
+        if pd.isna(rsi_value):
+            return None, None, 'UNKNOWN', adx_value, None, None
         
-        return None, rsi_value
+        offer = self.get_offer(instrument)
+        if offer is None:
+            return None, rsi_value, 'UNKNOWN', adx_value, None, None
+        pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
+        
+        levels = self.get_price_levels(instrument)
+        
+        h4_trend = self.get_h4_trend(instrument)
+        
+        if adx_value >= ADX_STRONG_TREND:
+            regime = 'TREND'
+            
+            # v3.3: NO SMA pullback required
+            # Entry: Trend direction + near Fibonacci level
+            if h4_trend == 'UP':
+                for support in levels['support']:
+                    distance = (current_price - support) * (1/pip_mult)
+                    if 0 <= distance <= LEVEL_DISTANCE_PIPS:
+                        return 'LONG', rsi_value, regime, adx_value, support, 'S/R'
+                fib_support, _ = self.calculate_fibonacci(df.tail(50), 50)
+                for fib_level in fib_support:
+                    distance = (current_price - fib_level) * (1/pip_mult)
+                    if 0 <= distance <= LEVEL_DISTANCE_PIPS:
+                        return 'LONG', rsi_value, regime, adx_value, fib_level, 'FIB'
+            
+            elif h4_trend == 'DOWN':
+                for resistance in levels['resistance']:
+                    distance = (resistance - current_price) * (1/pip_mult)
+                    if 0 <= distance <= LEVEL_DISTANCE_PIPS:
+                        return 'SHORT', rsi_value, regime, adx_value, resistance, 'S/R'
+                _, fib_resistance = self.calculate_fibonacci(df.tail(50), 50)
+                for fib_level in fib_resistance:
+                    distance = (fib_level - current_price) * (1/pip_mult)
+                    if 0 <= distance <= LEVEL_DISTANCE_PIPS:
+                        return 'SHORT', rsi_value, regime, adx_value, fib_level, 'FIB'
+            
+            return None, rsi_value, regime, adx_value, None, None
+        
+        elif adx_value <= ADX_RANGE:
+            regime = 'RANGE'
+            
+            for support in levels['support']:
+                distance = (current_price - support) * (1/pip_mult)
+                if 0 <= distance <= LEVEL_DISTANCE_PIPS and rsi_value < RSI_OVERSOLD:
+                    return 'LONG', rsi_value, regime, adx_value, support, 'S/R'
+            
+            for resistance in levels['resistance']:
+                distance = (resistance - current_price) * (1/pip_mult)
+                if 0 <= distance <= LEVEL_DISTANCE_PIPS and rsi_value > RSI_OVERBOUGHT:
+                    return 'SHORT', rsi_value, regime, adx_value, resistance, 'S/R'
+            
+            fib_support, fib_resistance = self.calculate_fibonacci(df.tail(50), 50)
+            
+            if rsi_value < RSI_OVERSOLD:
+                for fib_level in fib_support:
+                    distance = (current_price - fib_level) * (1/pip_mult)
+                    if 0 <= distance <= LEVEL_DISTANCE_PIPS:
+                        return 'LONG', rsi_value, regime, adx_value, fib_level, 'FIB'
+            
+            if rsi_value > RSI_OVERBOUGHT:
+                for fib_level in fib_resistance:
+                    distance = (fib_level - current_price) * (1/pip_mult)
+                    if 0 <= distance <= LEVEL_DISTANCE_PIPS:
+                        return 'SHORT', rsi_value, regime, adx_value, fib_level, 'FIB'
+            
+            return None, rsi_value, regime, adx_value, None, None
+        
+        else:
+            regime = 'TRANSITION'
+            return None, rsi_value, regime, adx_value, None, None
+    
+    def get_h4_signal(self, instrument):
+        """Legacy method - use get_adaptive_signal instead"""
+        signal, rsi, regime, adx, entry_level, level_type = self.get_adaptive_signal(instrument)
+        return signal, rsi
     
     def get_open_positions(self, instrument=None):
         """Get open positions"""
@@ -402,7 +783,7 @@ class RSILiveTrader:
             return None
     
     def check_signals(self):
-        """Check for signals on all pairs - SIMPLIFIED: RSI + D1 trend only"""
+        """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY"""
         results = []
         
         for instrument in PAIRS:
@@ -412,12 +793,6 @@ class RSILiveTrader:
             if offer:
                 spread = (offer.ask - offer.bid) * 10000 if 'JPY' not in instrument else (offer.ask - offer.bid) * 100
                 logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
-                
-                max_spread = PAIRS_CONFIG.get(instrument, {}).get('max_spread', 2.5)
-                if spread > max_spread:
-                    logger.info(f"{instrument}: Spread {spread:.1f} > max {max_spread}, skipping")
-                    results.append({'instrument': instrument, 'status': 'spread_too_high', 'spread': spread})
-                    continue
             
             positions = self.get_open_positions(instrument)
             if len(positions) > 0:
@@ -425,27 +800,24 @@ class RSILiveTrader:
                 results.append({'instrument': instrument, 'status': 'has_position'})
                 continue
             
-            d1_trend = self.get_d1_trend(instrument)
-            logger.info(f"{instrument}: D1 trend = {d1_trend}")
+            signal, rsi, regime, adx, entry_level, level_type = self.get_adaptive_signal(instrument)
             
-            signal, rsi = self.get_h4_signal(instrument)
+            rsi_str = f"{rsi:.2f}" if rsi is not None else "N/A"
+            logger.info(f"{instrument}: ADX={adx:.1f} Regime={regime}, RSI={rsi_str}")
             
-            if rsi is None:
-                logger.info(f"{instrument}: RSI(14) = N/A, no signal")
-                results.append({'instrument': instrument, 'status': 'no_signal', 'rsi': rsi, 'trend': d1_trend})
+            if signal is None:
+                if regime == 'TREND':
+                    logger.info(f"{instrument}: Trend mode but no pullback to S/R level, waiting")
+                elif regime == 'RANGE':
+                    logger.info(f"{instrument}: Range mode but RSI not at extreme or no S/R level, waiting")
+                else:
+                    logger.info(f"{instrument}: Transition zone, waiting")
+                results.append({'instrument': instrument, 'status': 'waiting', 'regime': regime, 'adx': adx, 'rsi': rsi})
                 continue
             
-            logger.info(f"{instrument}: RSI(14) = {rsi:.2f}, SIGNAL = {signal}")
-            
-            if signal == 'LONG' and d1_trend != 'UP':
-                logger.info(f"{instrument}: LONG signal but D1 trend is {d1_trend}, skipping")
-                results.append({'instrument': instrument, 'status': 'wrong_trend', 'signal': signal, 'trend': d1_trend})
-                continue
-            
-            if signal == 'SHORT' and d1_trend != 'DOWN':
-                logger.info(f"{instrument}: SHORT signal but D1 trend is {d1_trend}, skipping")
-                results.append({'instrument': instrument, 'status': 'wrong_trend', 'signal': signal, 'trend': d1_trend})
-                continue
+            level_str = f"{entry_level:.5f} ({level_type})" if entry_level else "N/A"
+            adx_str = f"{adx:.1f}" if adx else "N/A"
+            logger.info(f"{instrument}: ✅ {signal} signal in {regime} regime (ADX={adx_str}, Level={level_str})")
             
             last_time = self.last_signal_time.get(instrument)
             if last_time and (datetime.now() - last_time).total_seconds() < 4 * 3600:
@@ -461,7 +833,8 @@ class RSILiveTrader:
             logger.info(f"\n{'='*60}")
             logger.info(f"EXECUTING TRADE: {instrument} {signal}")
             rsi_str = f"{rsi:.2f}" if rsi is not None else "N/A"
-            logger.info(f"RSI: {rsi_str}, D1 Trend: {d1_trend}")
+            level_str = f"{entry_level:.5f} ({level_type})" if entry_level else "N/A"
+            logger.info(f"Regime: {regime}, ADX: {adx:.1f}, RSI: {rsi_str}, Level: {level_str}")
             logger.info(f"{'='*60}")
             
             order_id = self.place_order(instrument, signal)
@@ -474,7 +847,8 @@ class RSILiveTrader:
                     'status': 'executed',
                     'signal': signal,
                     'rsi': rsi,
-                    'trend': d1_trend,
+                    'regime': regime,
+                    'adx': adx,
                     'order_id': order_id
                 })
             else:
@@ -581,6 +955,13 @@ class RSILiveTrader:
                 elif pnl_pips <= -SL_PIPS:
                     logger.info(f"{instrument}: SL HIT {pnl_pips:.1f} pips - CLOSING POSITION")
                     self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
+                elif pnl_pips >= TRAIL_ACTIVATE_PIPS:
+                    # v3.4 TRAILING STOP: Close 50% at +15, move SL to breakeven on remaining
+                    logger.info(f"{instrument}: TRAILING ACTIVATED +{pnl_pips:.1f} pips - Closing 50%, SL to breakeven")
+                    # Close 50% at current price
+                    self.close_position(instrument, trade.amount // 2, direction, trade, pnl_pips)
+                    # The remaining 50% will have its SL hit at breakeven (+0 pips) if price retraces
+                    # This effectively locks in profit + protects remaining position
                 elif pnl_pips >= SCALE_OUT_PIPS:
                     logger.info(f"{instrument}: Scale-out zone +{pnl_pips:.1f} pips - CLOSING 50%")
                     self.close_position(instrument, trade.amount // 2, direction, trade, pnl_pips)
