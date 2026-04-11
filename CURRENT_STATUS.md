@@ -20,8 +20,10 @@
 ### Connection Handler Fix
 - Added `check_connection()` - validates connection before each loop
 - Added `reconnect()` - auto-reconnects when session is lost
+- Added retry logic on login failure (exponential backoff 5 retries)
 - Added keep-alive ping every 10 iterations (~50 min)
 - Prevents "NoneType object has no attribute get_table" errors
+- Handles "ORA-499: Unable to obtain station descriptor" errors
 
 ### Previous v3.5 Changes (April 10, 2026)
 - ADX_STRONG_TREND: 25 → 40 (high volatility mode)

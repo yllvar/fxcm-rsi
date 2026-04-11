@@ -181,26 +181,38 @@ class RSILiveTrader:
         self.is_running = False
     
     def connect(self):
-        """Connect to FXCM"""
-        try:
-            self.fx = ForexConnect()
-            self.fx.login(user_id=USER_ID, password=PASSWORD, url=URL, connection=CONNECTION)
-            logger.info("Connected to FXCM")
-            
-            # Get account
-            accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
-            if accounts_table.size > 0:
-                self.account = accounts_table.get_row(0)
-                logger.info(f"Account: {self.account.account_id}")
-                logger.info(f"Balance: ${self.account.balance:,.2f}")
-                logger.info(f"Equity: ${self.account.equity:,.2f}")
-            
-            return True
-        except Exception as e:
-            logger.error(f"Failed to connect: {e}")
-            import traceback
-            traceback.print_exc()
-            return False
+        """Connect to FXCM with retry logic"""
+        max_retries = 5
+        retry_delay = 10
+        
+        for attempt in range(max_retries):
+            try:
+                logger.info(f"Connecting to FXCM (attempt {attempt + 1}/{max_retries})...")
+                self.fx = ForexConnect()
+                self.fx.login(user_id=USER_ID, password=PASSWORD, url=URL, connection=CONNECTION)
+                logger.info("Connected to FXCM")
+                
+                # Get account
+                accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
+                if accounts_table.size > 0:
+                    self.account = accounts_table.get_row(0)
+                    logger.info(f"Account: {self.account.account_id}")
+                    logger.info(f"Balance: ${self.account.balance:,.2f}")
+                    logger.info(f"Equity: ${self.account.equity:,.2f}")
+                
+                return True
+            except Exception as e:
+                logger.error(f"Connection attempt {attempt + 1} failed: {e}")
+                if attempt < max_retries - 1:
+                    logger.info(f"Retrying in {retry_delay} seconds...")
+                    time.sleep(retry_delay)
+                    retry_delay *= 2  # Exponential backoff
+                else:
+                    logger.error("All connection attempts failed")
+                    import traceback
+                    traceback.print_exc()
+                    return False
+        return False
     
     def disconnect(self):
         """Disconnect from FXCM"""
@@ -223,15 +235,17 @@ class RSILiveTrader:
             return False
     
     def reconnect(self):
-        """Reconnect to FXCM if session is lost"""
+        """Reconnect to FXCM with retry logic"""
         logger.warning("FXCM connection lost, attempting to reconnect...")
         self.disconnect()
-        time.sleep(2)
+        time.sleep(5)
+        
+        # Use the connect method which has retry logic
         success = self.connect()
         if success:
             logger.info("Reconnection successful!")
         else:
-            logger.error("Reconnection failed!")
+            logger.error("Reconnection failed after all retries!")
         return success
     
     def get_offer(self, instrument):
