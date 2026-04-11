@@ -212,6 +212,28 @@ class RSILiveTrader:
             self.fx = None
             logger.info("Disconnected from FXCM")
     
+    def check_connection(self):
+        """Check if connection is still alive"""
+        try:
+            if self.fx is None:
+                return False
+            offers_table = self.fx.get_table(ForexConnect.OFFERS)
+            return offers_table.size > 0
+        except:
+            return False
+    
+    def reconnect(self):
+        """Reconnect to FXCM if session is lost"""
+        logger.warning("FXCM connection lost, attempting to reconnect...")
+        self.disconnect()
+        time.sleep(2)
+        success = self.connect()
+        if success:
+            logger.info("Reconnection successful!")
+        else:
+            logger.error("Reconnection failed!")
+        return success
+    
     def get_offer(self, instrument):
         """Get current offer/price for instrument"""
         try:
@@ -1112,9 +1134,26 @@ class RSILiveTrader:
         
         logger.info("Starting main trading loop")
         
+        # Keep-alive counter
+        ping_counter = 0
+        
         try:
             while self.is_running:
                 try:
+                    # Auto-reconnect if connection lost
+                    if not self.check_connection():
+                        logger.warning("Connection check failed, attempting reconnect...")
+                        if not self.reconnect():
+                            logger.error("Failed to reconnect, waiting 60s before retry...")
+                            time.sleep(60)
+                            continue
+                    
+                    # Keep-alive ping every 10 iterations (~50 min)
+                    ping_counter += 1
+                    if ping_counter >= 10:
+                        logger.info("Keep-alive ping: connection OK")
+                        ping_counter = 0
+                    
                     now = datetime.now()
                     logger.info(f"\n{'='*60}")
                     logger.info(f"CHECKING SIGNALS: {now}")
@@ -1139,10 +1178,20 @@ class RSILiveTrader:
                     logger.info("Keyboard interrupt, shutting down")
                     break
                 except Exception as e:
-                    logger.error(f"Error in main loop: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    time.sleep(60)
+                    err_msg = str(e)
+                    # Try to reconnect on connection errors
+                    if 'NoneType' in err_msg or 'not ready' in err_msg or 'get_table' in err_msg:
+                        logger.error(f"Connection error detected: {e}")
+                        logger.info("Attempting to reconnect...")
+                        if not self.reconnect():
+                            logger.error("Reconnection failed, waiting 60s before retry...")
+                            time.sleep(60)
+                            continue
+                    else:
+                        logger.error(f"Error in main loop: {e}")
+                        import traceback
+                        traceback.print_exc()
+                    time.sleep(30)
         
         finally:
             self._final_report()

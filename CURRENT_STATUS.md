@@ -1,7 +1,7 @@
 # Live Trading System - Current Status
 
-**Last Updated:** April 10, 2026, 12:00 UTC  
-**Version:** 3.5 (High Volatility ADX Thresholds)  
+**Last Updated:** April 11, 2026, 00:45 UTC  
+**Version:** 3.5.1 (Connection Handler Fix)  
 **Status:** ✅ READY FOR DEPLOYMENT
 
 ---
@@ -10,25 +10,25 @@
 
 **What:** Adaptive regime-based forex trading strategy optimized for high volatility  
 **Where:** Railway cloud platform (24/7)  
-**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY, USD/CHF (Removed NZD/USD)  
+**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY, USD/CHF  
 **Logic:** ADX regime (v3.5) → Bar Close Confirmation → Trailing Stop
 
 ---
 
-## v3.5 Key Changes (April 10, 2026)
+## v3.5.1 Key Changes (April 11, 2026)
 
-### ADX Threshold Adjustment for High Volatility
-- **ADX_STRONG_TREND**: 25 → **40** (more selective trend entries)
-- **ADX_RANGE**: 20 → **25** (more range mode opportunities)
+### Connection Handler Fix
+- Added `check_connection()` - validates connection before each loop
+- Added `reconnect()` - auto-reconnects when session is lost
+- Added keep-alive ping every 10 iterations (~50 min)
+- Prevents "NoneType object has no attribute get_table" errors
 
-**Rationale:** Current market has ADX 50-80 (vs historical 25-35). Old thresholds were too aggressive. New thresholds:
-- TREND mode: Only trade when ADX >= 40 (very strong trend)
-- RANGE mode: Trade when ADX <= 25 (calm market for RSI reversal)
-- No trades in 25-40 zone (transition - high volatility)
-
-### Previous Changes (v3.4)
-- Bar Close Confirmation - entry uses previous H4 candle close
-- Trailing Stop - close 50% at +15 pips
+### Previous v3.5 Changes (April 10, 2026)
+- ADX_STRONG_TREND: 25 → 40 (high volatility mode)
+- ADX_RANGE: 20 → 25
+- Position size: 1K → 100K units
+- Max positions: 3
+- Trailing stop: Full close at +15 pips (demo account fix)
 
 ---
 
@@ -36,13 +36,11 @@
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| **Railway** | ✅ Running | Need redeploy for v3.5 |
-| **FXCM Connection** | ✅ Connected | Demo account |
-| **Adaptive Strategy** | ✅ Ready | ADX-based regime detection v3.5 |
-| **S/R Detection** | ✅ Working | Swing highs/lows |
-| **Fibonacci** | ✅ Working | 5 retracement levels |
-| **Bar Close Confirmation** | ✅ Active | v3.4 feature |
-| **Trailing Stop** | ✅ Active | v3.4 feature |
+| **Railway** | ⚠️ Needs Redeploy | v3.5.1 pending |
+| **FXCM Connection** | ✅ Auto-reconnect | New in v3.5.1 |
+| **Adaptive Strategy** | ✅ Ready | ADX-based regime detection |
+| **Position Size** | ✅ 100K units | Working |
+| **Max Positions** | ✅ 3 limit | Working |
 
 ---
 

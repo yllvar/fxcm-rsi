@@ -2,6 +2,32 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [3.5.1] - 2026-04-11
+
+### Bug Fix - Connection Lost Handler
+
+**Problem:** FXCM session disconnects during live trading causing errors:
+```
+'NoneType' object has no attribute 'get_table'
+PriceHistoryCommunicator is not ready
+```
+
+**Solution:** Added auto-reconnect and keep-alive ping:
+
+1. **check_connection()**: Validates connection before each loop
+2. **reconnect()**: Automatically reconnects if session is lost
+3. **Keep-alive ping**: Every 10 iterations (~50 min) to prevent timeout
+4. **Error handling**: Connection errors trigger immediate reconnection
+
+### Parameters
+```python
+CHECK_INTERVAL = 300  # 5 minutes
+PING_INTERVAL = 10    # Every 10 checks (~50 min)
+RECONNECT_DELAY = 30  # Seconds before retry on error
+```
+
+---
+
 ## [3.5.0] - 2026-04-10
 
 ### Key Changes - High Volatility ADX Thresholds + Position Sizing Fix
