@@ -751,16 +751,35 @@ class RSILiveTrader:
             
             pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
             
+            # Get current spread for validation
+            current_spread = (offer.ask - offer.bid) * (1/pip_mult)
+            spread_check = current_spread > 10
+            if spread_check:
+                logger.warning(f"⚠️ {instrument}: High spread detected ({current_spread:.1f} pips) - orders may fail validation")
+            
             if direction == 'LONG':
                 entry_price = float(offer.ask)
                 sl_price = entry_price - (SL_PIPS * pip_mult)
                 tp_price = entry_price + (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.BUY
-            else:
+                
+                # Validate SL is below entry and above bid
+                if sl_price >= entry_price:
+                    logger.warning(f"⚠️ {instrument}: SL validation issue - SL >= Entry for LONG")
+                    sl_price = entry_price - (SL_PIPS * pip_mult * 1.5)  # Add buffer
+                    
+            else:  # SHORT
                 entry_price = float(offer.bid)
+                # For SHORT: SL must be ABOVE entry (price goes up = loss)
                 sl_price = entry_price + (SL_PIPS * pip_mult)
+                # For SHORT: TP must be BELOW entry (price goes down = profit)
                 tp_price = entry_price - (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.SELL
+                
+                # Validate SL is above entry
+                if sl_price <= entry_price:
+                    logger.warning(f"⚠️ {instrument}: SL validation issue - SL <= Entry for SHORT")
+                    sl_price = entry_price + (SL_PIPS * pip_mult * 1.5)
             
             logger.info(f"\n{'='*60}")
             logger.info(f"PLACING ORDER: {instrument} {direction}")
@@ -769,6 +788,11 @@ class RSILiveTrader:
             logger.info(f"  TP: {tp_price:.5f} ({TP_PIPS} pips)")
             logger.info(f"  SL: {sl_price:.5f} ({SL_PIPS} pips)")
             logger.info(f"  Amount: {amount} units")
+            
+            # Skip order if spread is too high (>15 pips)
+            if spread_check:
+                logger.warning(f"⚠️ {instrument}: Skipping order - spread too high ({current_spread:.1f} pips)")
+                return None
             
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,

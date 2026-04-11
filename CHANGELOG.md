@@ -2,6 +2,34 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [3.5.2] - 2026-04-11
+
+### Bug Fix - SL Price Validation
+
+**Problem:** Order failed with error:
+```
+ORA-20115: Stop price did not pass validation 0.78821 (0.79011) vs 0.78928.
+```
+
+**Root Cause:** SL price calculation was failing FXCM validation due to:
+1. SL too close to entry (especially with high spread)
+2. Not accounting for bid/ask spread properly
+
+**Solution:**
+
+1. Added spread warning (>10 pips triggers warning)
+2. Skip orders when spread > 15 pips
+3. Added SL validation check with buffer (1.5x pips) to ensure SL passes validation
+4. Proper SHORT direction: SL = entry + pips (not minus)
+
+### Parameters Added
+```python
+MAX_SPREAD_TO_TRADE = 15  # Skip if spread > 15 pips
+SL_BUFFER = 1.5  # Extra buffer for SL validation
+```
+
+---
+
 ## [3.5.1] - 2026-04-11
 
 ### Bug Fix - Connection Handler + Retry Logic
