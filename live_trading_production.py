@@ -1067,7 +1067,7 @@ class RSILiveTrader:
                     results.append({'instrument': instrument, 'status': 'wrong_session', 'session': current_session})
                     continue
                 else:
-                    logger.info(f"{instrument}: ✅ Session OK ({current_session})")
+                    logger.info(f"{instrument}: [OK] Session OK ({current_session})")
             
             offer = self.get_offer(instrument)
             if offer:
