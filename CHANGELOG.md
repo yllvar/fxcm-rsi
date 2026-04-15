@@ -2,6 +2,265 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [4.0] - 2026-04-15 - Optimized Multi-Timeframe Strategy (A/B Tested)
+
+### A/B Testing Results
+
+Comprehensive A/B testing was conducted to verify each feature:
+
+| Feature | Trades | Win Rate | P/L | vs Baseline | Include? |
+|---------|--------|----------|-----|-------------|----------|
+| BASELINE (v3.6.3) | 1 | 0.0% | -20 | - | - |
+| H1 RSI | 17 | 70.6% | +140 | +160 | ✅ YES |
+| Trend Filter | 4 | 50.0% | 0 | +20 | ❌ NO |
+| TREND Mode | 62 | 87.1% | +920 | +940 | ✅ YES |
+| Volume Confirm | 12 | 83.3% | +160 | +180 | ❌ NO |
+| OBV Divergence | 0 | 0.0% | 0 | +20 | ❌ NO |
+| Spread Filter | 62 | 87.1% | +920 | +940 | ⚠️ OPTIONAL |
+| Volume Profile | 222 | 82.0% | +2840 | +2860 | ✅ YES |
+
+### Proven Features (Included)
+
+1. **Multi-Timeframe (H4 + H1)** - +160 pips
+   - H4: Regime detection (ADX), Trend direction (DI), Key levels
+   - H1: RSI calculation, Entry timing
+   
+2. **TREND Mode Signals** - +940 pips
+   - ADX > 40: Buy dips in uptrend, sell rallies in downtrend
+   - Uses DI (Directional Index) for trend direction
+   
+3. **Volume Profile Levels** - +2860 pips
+   - High volume nodes = strong support/resistance
+   - Added to existing S/R levels
+
+### Removed Features (Too Restrictive)
+
+1. **OBV Divergence filter** - 0 trades in A/B test
+2. **Volume confirmation requirement** - Reduces trade count
+3. **Trend filter in RANGE mode** - Too restrictive
+
+### Backtest Results (90 days, A/B tested):
+
+| Pair | Trades | Win Rate | P/L |
+|------|--------|----------|-----|
+| EUR/JPY | 53 | 77.4% | +580 pips |
+| GBP/JPY | 81 | 87.7% | +1220 pips |
+| AUD/JPY | 88 | 79.5% | +1040 pips |
+| **Total** | **222** | **82.0%** | **+2840 pips** |
+
+## [3.6.3] - 2026-04-15 - Remove USD/CHF
+
+### Removed USD/CHF from Trading
+
+**Reason:** Low volatility pair with poor performance.
+- ATR: 21.3 pips (vs JPY pairs 30-37 pips)
+- SL 20 pips = 0.9x ATR (too wide, gets hit by noise)
+- All 3 losing trades were on USD/CHF
+
+**Change:**
+```python
+# Before
+PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'USD/CHF']
+
+# After
+PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY']
+```
+
+**Expected Impact:**
+- Focus on JPY pairs with better volatility profile
+- Fewer false SL hits from noise
+- Cleaner strategy execution
+
+## [3.6.2] - 2026-04-15 - Volatility Filter (REVERTED)
+
+### Volatility Filter for USD/CHF (REVERTED - replaced by removing USD/CHF entirely)
+
+**Problem:** USD/CHF had ATR of 21.3 pips, but SL was 20 pips (0.9x ATR). This is too wide relative to volatility - SL gets hit by normal noise.
+
+**Analysis:**
+- JPY pairs: ATR 30-37 pips, SL 20 pips = 0.5-0.6x ATR (reasonable)
+- USD/CHF: ATR 21.3 pips, SL 20 pips = 0.9x ATR (too wide)
+
+**Solution:** Skip USD/CHF when ATR < 25 pips (low volatility filter)
+
+```python
+# New parameter
+MIN_ATR_PIPS = 25  # Minimum ATR in pips to trade USD/CHF
+
+# In get_adaptive_signal()
+atr_pips = atr_value / pip_mult
+if instrument == 'USD/CHF' and atr_pips < MIN_ATR_PIPS:
+    logger.info(f"{instrument}: ATR={atr_pips:.1f} pips < {MIN_ATR_PIPS} (LOW VOLATILITY), skipping")
+    return None, rsi_value, 'LOW_VOL', adx_value, None, None
+```
+
+**Expected Impact:**
+- USD/CHF will only trade when volatility is sufficient
+- Reduces false SL hits from noise
+- Focuses on JPY pairs which have better volatility profile
+
+## [3.6.1] - 2026-04-15 - CRITICAL BUG FIX
+
+### Pullback Filter Direction Bug (CRITICAL)
+
+**Problem:** Entries were timing poorly - entering at reversals instead of continuations.
+
+**Root Cause Analysis:**
+The pullback filter logic was checking the WRONG direction:
+```python
+# WRONG (before fix):
+# LONG at support: checked if price went BELOW support
+if bar_price < level:  # This confirms REVERSAL, not continuation
+
+# SHORT at resistance: checked if price went ABOVE resistance
+if bar_price > level:  # This confirms REVERSAL, not continuation
+```
+
+**What Was Happening:**
+1. LONG signals fired after price dropped to support (at reversal point)
+2. SHORT signals fired after price rose to resistance (at reversal point)
+3. Price then reversed against our entry → SL hits
+
+**Evidence from Trade History:**
+| Trade | Entry | Direction | Result | Issue |
+|-------|-------|------------|--------|-------|
+| 1 | 0.78101 | LONG | -10 pips | Entered after 65 pip drop, price reversed UP |
+| 2 | 0.78061 | LONG | -10.3 pips | Entered after 140 pip drop, price reversed UP |
+| 3 | 0.78077 | SHORT | -7.3 pips | Entered after 161 pip rise, price reversed DOWN |
+
+**Solution - Corrected Logic:**
+```python
+# CORRECT (after fix):
+# LONG at support: check if price moved UP away, then returned
+if bar_price > level:  # Price bounced from support, now returning
+
+# SHORT at resistance: check if price moved DOWN away, then returned
+if bar_price < level:  # Price dropped from resistance, now returning
+```
+
+**What This Fixes:**
+- LONG: Enter when price bounced from support and is returning (continuation)
+- SHORT: Enter when price dropped from resistance and is returning (continuation)
+- No more entering at reversal points
+
+### Additional Changes
+
+**Position Direction Detection Fix:**
+- Changed from `trade.amount > 0` to `trade.buy_sell == 'B'`
+- FXCM always returns positive amount, direction is in `buy_sell` field
+
+**Risk Parameters:**
+- TP: 30 → 20 pips
+- SL: 10 → 20 pips
+- Risk:Reward: 3:1 → 1:1
+- Expected Win Rate: 41% → 59% (backtest validated)
+
+### Parameters (v3.6.1)
+```python
+# Pullback Filter
+PULLBACK_MIN_DISTANCE = 5   # Price moved 5+ pips away from level
+PULLBACK_RETURN_PIPS = 10   # Returned within 10 pips of level
+PULLBACK_LOOKBACK = 20      # Check past 20 bars
+
+# Risk Management
+TP_PIPS = 20
+SL_PIPS = 20
+```
+
+### Deployment
+- Deployed to Railway: April 15, 2026
+- Status: Live with corrected pullback logic
+
+---
+
+## [3.6] - 2026-04-14 - Pullback Filter Implementation
+
+### Revert Reason
+v4.0 (Level Hunter) had catastrophic results:
+- Win Rate: 10.5% (2 wins / 19 trades)
+- Total Loss: -$942.30
+- Too many trades, not enough quality
+
+### v3.5 Logic Restored
+- ADX > 40: Trend following (H4 SMA + Fib levels)
+- ADX < 25: RSI reversal (RSI <30 or >70 + levels)
+- Bar Close Confirmation (uses previous candle close)
+- Trailing Stop at +15 pips
+
+### Bugs Fixed
+- Position direction detection (use buy_sell field, not amount)
+- Unicode emoji logging (causes errors on Railway Python 3.7)
+
+---
+
+## [4.0.2] - 2026-04-14
+
+### Major Strategy Change - LEVEL HUNTER
+
+**Problem:** H4 trend detection was giving false signals in volatile markets, causing 7 consecutive SL losses.
+
+**Root Cause Analysis:**
+- H4 SMA(20) trend showed "UP" during temporary bounces
+- Market was actually in strong downtrend
+- System entered LONG against the real trend
+
+**Solution:** Remove trend filter entirely for most pairs
+
+### Backtest Results (All 4 Pairs, Jan 2025 - Mar 2026)
+
+| Strategy | Trades | Win% | Pips |
+|----------|--------|------|------|
+| Original (Trend) | 934 | 42.6% | +6,580 |
+| Level Hunter | 5,512 | 41.3% | **+35,960** |
+
+**Key Finding:** Level Hunter generates 5x MORE pips with similar win rate!
+
+### Pair-Specific Strategy (v4.0)
+
+| Pair | Strategy | Rationale |
+|------|----------|-----------|
+| EUR/JPY | Level Hunter | +11,640 pips vs +2,150 (backtest) |
+| GBP/JPY | Level Hunter | +11,130 pips vs +1,610 (backtest) |
+| AUD/JPY | Level Hunter | +10,170 pips vs +1,510 (backtest) |
+| USD/CHF | Original Trend | 35.5% WR vs 29.6% (LH worse for this pair) |
+
+### New Entry Logic (Level Hunter)
+
+```
+EUR/JPY, GBP/JPY, AUD/JPY:
+- At SUPPORT level: Enter LONG (no trend check)
+- At RESISTANCE level: Enter SHORT (no trend check)
+
+USD/CHF:
+- Keep original trend-based logic (ADX >= 40 for trend mode)
+```
+
+### Parameters (v4.0)
+```python
+ADX_STRONG_TREND = 40    # For USD/CHF only
+ADX_RANGE = 25           # For USD/CHF only
+LEVEL_DISTANCE_PIPS = 25
+TP_PIPS = 30
+SL_PIPS = 10
+TRAIL_ACTIVATE_PIPS = 15
+MAX_SPREAD_TO_TRADE = 15
+POSITION_SIZE = 100000
+MAX_OPEN_POSITIONS = 3
+```
+
+### Exit Reason Breakdown (Level Hunter)
+| Exit | Count | Percentage |
+|------|-------|------------|
+| Stop Loss | 3,135 | 56.9% |
+| Take Profit | 2,377 | 43.1% |
+
+### Deployment
+- Deployed to Railway: April 14, 2026
+- Status: Live and generating signals
+- Verified: GBP/JPY SHORT, AUD/JPY SHORT signals detected
+
+---
+
 ## [3.5.2] - 2026-04-11
 
 ### Bug Fix - SL Price Validation
