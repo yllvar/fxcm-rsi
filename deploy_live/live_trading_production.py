@@ -181,7 +181,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info("OPTIMIZED MULTI-TIMEFRAME STRATEGY v4.0")
+        logger.info("OPTIMIZED MULTI-TIMEFRAME STRATEGY v4.1")
         logger.info("="*60)
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
@@ -698,7 +698,7 @@ class RSILiveTrader:
     
     def get_adaptive_signal(self, instrument):
         """
-        Get signal based on Optimized Multi-Timeframe Strategy v4.0
+        Get signal based on Optimized Multi-Timeframe Strategy v4.1
         
         PROVEN FEATURES (A/B tested):
         - H1 RSI for entry timing (+160 pips)

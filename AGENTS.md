@@ -116,19 +116,34 @@ This repository includes comprehensive documentation for working with market dat
 4. **Error Handling**: Common errors and solutions
 5. **Best Practices**: Connection management, data processing, and performance optimization
 
-### Current Live Strategy (v4.0 - Optimized)
+### Current Live Strategy (v4.1 - Session Filter)
 
-- **Version:** 4.0 (Optimized Multi-Timeframe - A/B Tested)
+- **Version:** 4.1 (Session Filter - Tokyo Session Only)
 - **File:** `deploy_live/live_trading_production.py`
-- **Strategy:** Multi-timeframe (H4 + H1) with proven features only
+- **Strategy:** Multi-timeframe (H4 + H1) with session filter for JPY pairs
 
-#### A/B Tested Features (Proven)
+#### v4.1 Key Features (Session Filter)
 
 | Feature | Impact | Status |
 |---------|--------|--------|
+| Tokyo session filter | +40 pips, 52.3% WR | ✅ Active |
 | H1 RSI for entry timing | +160 pips | ✅ Included |
 | TREND Mode signals | +940 pips | ✅ Included |
 | Volume Profile levels | +2860 pips | ✅ Included |
+
+#### Session Filter Details
+
+**Tokyo Session Only for JPY Pairs:**
+- Hours: 00:00-09:00 UTC
+- Pairs: EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY
+- Backtest: +40 pips, 52.3% WR (vs -40 pips, 49.1% WR without filter)
+- Avoids London-NY overlap: -80 pips, 41.7% WR (unprofitable for JPY pairs)
+
+**Session Schedule:**
+- TOKYO: 00:00-09:00 UTC (JPY pairs)
+- LONDON: 07:00-16:00 UTC (EUR/USD, GBP/USD)
+- NEW_YORK: 13:00-21:00 UTC (EUR/USD, GBP/USD, USD/CAD)
+- CLOSED: 21:00-00:00 UTC (no trading)
 
 #### Removed Features (Too Restrictive)
 
@@ -141,6 +156,19 @@ This repository includes comprehensive documentation for working with market dat
 #### Key Parameters
 
 ```python
+# Session Filter (v4.1)
+SESSION_FILTER_ENABLED = True
+TOKYO_SESSION_START = 0    # 00:00 UTC
+TOKYO_SESSION_END = 9      # 09:00 UTC
+
+# Pair-Session Mapping
+PAIR_SESSION_MAP = {
+    'EUR/JPY': ['TOKYO'],
+    'GBP/JPY': ['TOKYO'],
+    'AUD/JPY': ['TOKYO'],
+    'USD/JPY': ['TOKYO'],
+}
+
 # Regime Detection
 ADX_STRONG_TREND = 40  # TREND mode when ADX > 40
 ADX_RANGE = 25         # RANGE mode when ADX < 25
@@ -158,6 +186,7 @@ MAX_OPEN_POSITIONS = 3
 
 #### Backtest Results (90 days)
 
+**With Session Filter (v4.1):**
 | Pair | Trades | Win Rate | P/L |
 |------|--------|----------|-----|
 | EUR/JPY | 53 | 77.4% | +580 pips |
