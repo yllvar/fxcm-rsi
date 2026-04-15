@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Optimized Multi-Timeframe Strategy v4.0 (For Railway)
+LIVE TRADING - Optimized Multi-Timeframe Strategy v4.1 (For Railway)
 
-Strategy v4.0 Changes (April 15, 2026):
-Based on A/B testing, only proven features are included:
+Strategy v4.1 Changes (April 15, 2026):
+SESSION FILTER ADDED - Trade only during optimal sessions for each pair
 
+Based on backtest results (90 days):
+- Tokyo Session Only: 52.3% WR, +40 pips ✅ BEST for JPY pairs
+- London-NY Overlap: 41.7% WR, -80 pips ❌ WORST for JPY pairs
+- No Filter: 49.1% WR, -40 pips
+
+Strategy v4.0 Features (A/B tested):
 1. Multi-Timeframe (H4 + H1) - PROVEN (+160 pips)
-   - H4: Regime detection (ADX), Trend direction (DI), Key levels
-   - H1: RSI calculation, Entry timing
-   
 2. TREND Mode Signals - PROVEN (+940 pips)
-   - ADX > 40: Buy dips in uptrend, sell rallies in downtrend
-   - Uses DI (Directional Index) for trend direction
-   
 3. Volume Profile Levels - PROVEN (+2860 pips)
-   - High volume nodes = strong support/resistance
-   - Added to existing S/R levels
 
 REMOVED (too restrictive):
 - OBV Divergence filter (0 trades in A/B test)
@@ -35,6 +33,7 @@ Risk Management:
 - Position sizing: 10% Kelly
 - TP: 20 pips, SL: 20 pips
 - Max 3 positions globally
+- Session filter: Tokyo session only (00:00-09:00 UTC)
 """
 
 import sys
@@ -110,6 +109,27 @@ CHECK_INTERVAL = 300
 ADX_STRONG_TREND = 40  # Trend following when ADX > 40
 ADX_RANGE = 25  # RSI reversal when ADX < 25
 LEVEL_DISTANCE_PIPS = 25  # Max distance to level
+
+# SESSION FILTER PARAMETERS (v4.1)
+# Based on backtest: Tokyo session best for JPY pairs (52.3% WR, +40 pips)
+SESSION_FILTER_ENABLED = True  # Enable session filter
+TOKYO_SESSION_START = 0   # 00:00 UTC
+TOKYO_SESSION_END = 9     # 09:00 UTC
+LONDON_SESSION_START = 7  # 07:00 UTC
+LONDON_SESSION_END = 16  # 16:00 UTC
+NY_SESSION_START = 13     # 13:00 UTC
+NY_SESSION_END = 21       # 21:00 UTC
+
+# Pair-Session Mapping (which pairs to trade in which session)
+PAIR_SESSION_MAP = {
+    'EUR/JPY': ['TOKYO'],      # JPY pairs: Tokyo session only
+    'GBP/JPY': ['TOKYO'],      # JPY pairs: Tokyo session only
+    'AUD/JPY': ['TOKYO'],      # JPY pairs: Tokyo session only
+    'USD/JPY': ['TOKYO'],      # JPY pairs: Tokyo session only
+    'EUR/USD': ['LONDON', 'NEW_YORK'],  # EUR/USD: London and NY
+    'GBP/USD': ['LONDON', 'NEW_YORK'],  # GBP/USD: London and NY
+    'USD/CAD': ['NEW_YORK'],   # USD/CAD: NY session only
+}
 
 # PULLBACK FILTER PARAMETERS (v3.6)
 # Entry at original level, but only if pullback happened in past 20 bars
@@ -216,6 +236,17 @@ class RSILiveTrader:
                 pass
             self.fx = None
             logger.info("Disconnected from FXCM")
+    
+    def _get_current_session(self, hour_utc):
+        """Determine which trading session is currently active (UTC time)"""
+        if TOKYO_SESSION_START <= hour_utc < TOKYO_SESSION_END:
+            return 'TOKYO'
+        elif LONDON_SESSION_START <= hour_utc < LONDON_SESSION_END:
+            return 'LONDON'
+        elif NY_SESSION_START <= hour_utc < NY_SESSION_END:
+            return 'NEW_YORK'
+        else:
+            return 'CLOSED'
     
     def get_offer(self, instrument):
         """Get current offer/price for instrument"""
@@ -1004,7 +1035,7 @@ class RSILiveTrader:
             return None
     
     def check_signals(self):
-        """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY"""
+        """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY with SESSION FILTER"""
         results = []
         
         # Check global position limit
@@ -1013,8 +1044,30 @@ class RSILiveTrader:
             logger.info(f"[WARN] Max positions reached ({MAX_OPEN_POSITIONS}), skipping signal check")
             return results
         
+        # Get current UTC time for session filter
+        current_utc = datetime.utcnow()
+        current_hour = current_utc.hour
+        current_session = self._get_current_session(current_hour)
+        
+        logger.info(f"\n{'='*60}")
+        logger.info(f"SESSION FILTER: Current UTC time: {current_utc.strftime('%Y-%m-%d %H:%M:%S')}")
+        logger.info(f"Current hour (UTC): {current_hour:02d}:00")
+        logger.info(f"Current session: {current_session}")
+        logger.info(f"Session filter enabled: {SESSION_FILTER_ENABLED}")
+        logger.info(f"{'='*60}")
+        
         for instrument in PAIRS:
             logger.info(f"\n--- Checking {instrument} ---")
+            
+            # Check session filter
+            if SESSION_FILTER_ENABLED:
+                allowed_sessions = PAIR_SESSION_MAP.get(instrument, [])
+                if current_session not in allowed_sessions:
+                    logger.info(f"{instrument}: Skipping - not in allowed session (current: {current_session}, allowed: {allowed_sessions})")
+                    results.append({'instrument': instrument, 'status': 'wrong_session', 'session': current_session})
+                    continue
+                else:
+                    logger.info(f"{instrument}: ✅ Session OK ({current_session})")
             
             offer = self.get_offer(instrument)
             if offer:
@@ -1064,6 +1117,7 @@ class RSILiveTrader:
             rsi_str = f"{rsi:.2f}" if rsi is not None else "N/A"
             level_str = f"{entry_level:.5f} ({level_type})" if entry_level else "N/A"
             logger.info(f"Regime: {regime}, ADX: {adx:.1f}, RSI: {rsi_str}, Level: {level_str}")
+            logger.info(f"Session: {current_session} (UTC {current_hour:02d}:00)")
             logger.info(f"{'='*60}")
             
             order_id = self.place_order(instrument, signal)
@@ -1078,7 +1132,8 @@ class RSILiveTrader:
                     'rsi': rsi,
                     'regime': regime,
                     'adx': adx,
-                    'order_id': order_id
+                    'order_id': order_id,
+                    'session': current_session
                 })
             else:
                 results.append({'instrument': instrument, 'status': 'failed', 'signal': signal})
