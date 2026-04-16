@@ -727,6 +727,9 @@ class RSILiveTrader:
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type)
         """
+        # DEBUG: Verify this code is being deployed
+        logger.info(f"{instrument}: [DEPLOY CHECK] v4.1-DI-DEBUG-001 - get_adaptive_signal called")
+        
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
         # Get H4 data for regime and levels
