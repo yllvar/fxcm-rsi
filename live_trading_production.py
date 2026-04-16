@@ -785,17 +785,22 @@ class RSILiveTrader:
         raw_minus_di = h4_previous.get('MINUS_DI', None)
         logger.info(f"{instrument}: [DI DEBUG] Raw +DI={raw_plus_di}, Raw -DI={raw_minus_di}")
         
+        # FIX: Check if DI values are invalid BEFORE using them
+        # Skip signal if DI values are NaN or both 0
+        if raw_plus_di is None or raw_minus_di is None or pd.isna(raw_plus_di) or pd.isna(raw_minus_di):
+            logger.warning(f"{instrument}: [DI INVALID] DI values are NaN/None - skipping signal")
+            return None, None, 'INVALID_DI', adx_value, None, None
+        
         plus_di = h4_previous['PLUS_DI'] if 'PLUS_DI' in h4_previous and not pd.isna(h4_previous['PLUS_DI']) else 0
         minus_di = h4_previous['MINUS_DI'] if 'MINUS_DI' in h4_previous and not pd.isna(h4_previous['MINUS_DI']) else 0
         
+        # FIX: Check if both DI values are 0 (also invalid)
+        if plus_di == 0 and minus_di == 0:
+            logger.warning(f"{instrument}: [DI INVALID] Both DI values are 0 - skipping signal")
+            return None, None, 'INVALID_DI', adx_value, None, None
+        
         # DEBUG: Log final DI values used
         logger.info(f"{instrument}: [DI DEBUG] Final +DI={plus_di:.2f}, -DI={minus_di:.2f}")
-        
-        # WARNING: Check if DI values are invalid (NaN or both 0)
-        if plus_di == 0 and minus_di == 0:
-            logger.warning(f"{instrument}: [DI WARNING] Both DI values are 0 - trend direction unreliable!")
-        elif raw_plus_di is None or raw_minus_di is None:
-            logger.warning(f"{instrument}: [DI WARNING] DI values not found in H4 data - check calculate_adx!")
         
         # Determine trend direction from DI
         trend_direction = 'UP' if plus_di > minus_di else 'DOWN'
