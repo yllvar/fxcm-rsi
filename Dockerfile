@@ -1,6 +1,5 @@
 FROM python:3.11-slim
 
-# Force rebuild v2
 WORKDIR /app
 
 # Install system dependencies
@@ -10,10 +9,12 @@ RUN apt-get update && apt-get install -y \
 
 # Install Python dependencies
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt || true
+RUN pip install --no-cache-dir pandas numpy requests
 
-# Try to install forexconnect from possible sources
-RUN pip install --no-cache-dir forexconnect || echo "forexconnect not on PyPI - will need manual install"
+# Install forexconnect (try multiple sources)
+RUN pip install --no-cache-dir forexconnect || \
+    pip install --no-cache-dir https://fxcodebase.com/bin/ForexConnectAPI-1.6.43-py3-none-any.whl || \
+    echo "WARNING: forexconnect not installed - may need manual installation"
 
 # Copy the live trading script and economic data modules
 COPY live_trading_production.py .
