@@ -1,5 +1,6 @@
 FROM python:3.7-slim
 
+# Force rebuild v4 - Python 3.7 for forexconnect
 WORKDIR /app
 
 # Install system dependencies
