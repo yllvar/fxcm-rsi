@@ -1,6 +1,5 @@
 [build]
-builder = "nixpacks"
-buildCommand = "pip install pandas numpy requests forexconnect || pip install pandas numpy requests"
+builder = "dockerfile"
 
 [deploy]
 startCommand = "python live_trading_production.py"
