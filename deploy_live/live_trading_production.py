@@ -51,6 +51,15 @@ from forexconnect import ForexConnect, fxcorepy, Common
 import pandas as pd
 import numpy as np
 
+# Import economic data modules
+try:
+    from economic_event_alerts import EconomicEventAlert
+    from rate_differential_analysis import RateDifferentialAnalysis
+    ECONOMIC_DATA_ENABLED = True
+except ImportError:
+    ECONOMIC_DATA_ENABLED = False
+    logging.warning("Economic data modules not found - alerts disabled")
+
 os.makedirs('logs', exist_ok=True)
 os.makedirs('results', exist_ok=True)
 
@@ -175,6 +184,22 @@ class RSILiveTrader:
         # Track when price first touches a level, requires pullback before entry
         # Structure: {pair: {'level': float, 'price_at_touch': float, 'touched_at': datetime, 'direction': 'LONG/SHORT'}}
         self.pullback_tracking = {}
+        
+        # Economic Data Integration
+        self.economic_alert_system = None
+        self.rate_analysis = None
+        self.last_economic_check = datetime.now()
+        self.economic_check_interval = 3600  # Check every hour
+        
+        if ECONOMIC_DATA_ENABLED:
+            try:
+                self.economic_alert_system = EconomicEventAlert()
+                self.rate_analysis = RateDifferentialAnalysis()
+                logger.info("Economic data integration: ENABLED")
+            except Exception as e:
+                logger.warning(f"Economic data integration failed: {e}")
+        else:
+            logger.info("Economic data integration: DISABLED")
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -1385,6 +1410,46 @@ class RSILiveTrader:
         logger.info(f"Open Positions: {report['open_positions']}")
         logger.info(f"{'='*60}\n")
     
+    def _check_economic_alerts(self):
+        """Check for economic data releases and rate differentials"""
+        if not self.economic_alert_system:
+            return
+        
+        try:
+            logger.info(f"\n{'='*60}")
+            logger.info("ECONOMIC DATA CHECK")
+            logger.info(f"{'='*60}")
+            
+            # Check for new economic releases
+            alerts = self.economic_alert_system.check_for_updates()
+            
+            if alerts:
+                logger.info(f"\n🔔 {len(alerts)} NEW ECONOMIC RELEASE(S) DETECTED!")
+                for alert in alerts:
+                    logger.info(self.economic_alert_system.format_alert(alert))
+            else:
+                # Show recent releases
+                recent = self.economic_alert_system.get_recent_releases(7)
+                if recent:
+                    logger.info(f"\n📊 Recent Economic Releases (Last 7 days): {len(recent)}")
+                    for release in recent[:3]:
+                        importance = '🔴' if release['importance'] == 'HIGH' else '🟡'
+                        logger.info(f"{importance} {release['name']}: {release['value']:.2f} ({release['pct_change']:+.2f}%)")
+            
+            # Show rate differentials for trading pairs
+            if self.rate_analysis:
+                logger.info(f"\n💰 Rate Differentials:")
+                for pair in ['USD/JPY', 'EUR/USD', 'GBP/USD', 'AUD/USD']:
+                    diff = self.rate_analysis.get_rate_differential(pair)
+                    if diff:
+                        direction = '📈' if diff['differential'] > 0 else '📉'
+                        logger.info(f"{direction} {pair}: {diff['differential']:+.2f}% (US: {diff['us_rate']:.2f}%, {diff['other_country']}: {diff['other_rate']:.2f}%)")
+            
+            logger.info(f"{'='*60}\n")
+            
+        except Exception as e:
+            logger.error(f"Error checking economic alerts: {e}")
+    
     def _final_report(self):
         """Generate final report on shutdown"""
         accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS) if self.fx else None
@@ -1444,6 +1509,11 @@ class RSILiveTrader:
                     if (datetime.now() - self.last_report_time).total_seconds() >= 3600:
                         self._periodic_report()
                         self.last_report_time = datetime.now()
+                    
+                    # Economic data check every hour
+                    if self.economic_alert_system and (datetime.now() - self.last_economic_check).total_seconds() >= self.economic_check_interval:
+                        self._check_economic_alerts()
+                        self.last_economic_check = datetime.now()
                     
                     # Wait for next check
                     logger.info(f"\nSleeping for {CHECK_INTERVAL} seconds...")
