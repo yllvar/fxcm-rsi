@@ -7,9 +7,9 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies (without forexconnect)
+# Install Python dependencies
 COPY requirements.txt .
-RUN pip install --no-cache-dir pandas numpy || true
+RUN pip install --no-cache-dir -r requirements.txt || true
 
 # Try to install forexconnect from possible sources
 RUN pip install --no-cache-dir forexconnect || echo "forexconnect not on PyPI - will need manual install"
