@@ -325,8 +325,17 @@ class RSILiveTrader:
         
         atr = tr.rolling(window=period).mean()
         
-        plus_di = 100 * (plus_dm.rolling(window=period).mean() / atr)
-        minus_di = 100 * (minus_dm.rolling(window=period).mean() / atr)
+        # DEBUG: Log ATR values to check for division issues
+        last_atr = atr.iloc[-2] if len(atr) > 1 else atr.iloc[-1]
+        logger.debug(f"[ADX DEBUG] Last ATR value: {last_atr}")
+        
+        # Calculate DI with safety check for division by zero
+        plus_di = 100 * (plus_dm.rolling(window=period).mean() / atr.replace(0, np.nan))
+        minus_di = 100 * (minus_dm.rolling(window=period).mean() / atr.replace(0, np.nan))
+        
+        # Replace inf with nan
+        plus_di = plus_di.replace([np.inf, -np.inf], np.nan)
+        minus_di = minus_di.replace([np.inf, -np.inf], np.nan)
         
         dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di)
         adx = dx.rolling(window=period).mean()
@@ -334,6 +343,12 @@ class RSILiveTrader:
         df['ADX'] = adx
         df['PLUS_DI'] = plus_di
         df['MINUS_DI'] = minus_di
+        
+        # DEBUG: Log last DI values
+        if len(df) > 1:
+            last_plus_di = plus_di.iloc[-2]
+            last_minus_di = minus_di.iloc[-2]
+            logger.info(f"[ADX DEBUG] Calculated +DI={last_plus_di:.2f}, -DI={last_minus_di:.2f} for last bar")
         
         return df
     
@@ -733,11 +748,27 @@ class RSILiveTrader:
         # Get current H4 bar (previous confirmed)
         h4_previous = df_h4.iloc[-2]
         adx_value = h4_previous['ADX'] if not pd.isna(h4_previous['ADX']) else 0
+        
+        # DEBUG: Log raw DI values before defaulting
+        raw_plus_di = h4_previous.get('PLUS_DI', None)
+        raw_minus_di = h4_previous.get('MINUS_DI', None)
+        logger.info(f"{instrument}: [DI DEBUG] Raw +DI={raw_plus_di}, Raw -DI={raw_minus_di}")
+        
         plus_di = h4_previous['PLUS_DI'] if 'PLUS_DI' in h4_previous and not pd.isna(h4_previous['PLUS_DI']) else 0
         minus_di = h4_previous['MINUS_DI'] if 'MINUS_DI' in h4_previous and not pd.isna(h4_previous['MINUS_DI']) else 0
         
+        # DEBUG: Log final DI values used
+        logger.info(f"{instrument}: [DI DEBUG] Final +DI={plus_di:.2f}, -DI={minus_di:.2f}")
+        
+        # WARNING: Check if DI values are invalid (NaN or both 0)
+        if plus_di == 0 and minus_di == 0:
+            logger.warning(f"{instrument}: [DI WARNING] Both DI values are 0 - trend direction unreliable!")
+        elif raw_plus_di is None or raw_minus_di is None:
+            logger.warning(f"{instrument}: [DI WARNING] DI values not found in H4 data - check calculate_adx!")
+        
         # Determine trend direction from DI
         trend_direction = 'UP' if plus_di > minus_di else 'DOWN'
+        logger.info(f"{instrument}: [DI DEBUG] Trend direction: {trend_direction} (+DI {'>' if plus_di > minus_di else '<='} -DI)")
         
         # Get current H1 bar for RSI and entry
         h1_current = df_h1.iloc[-1]
@@ -834,7 +865,7 @@ class RSILiveTrader:
                 logger.info(f"{instrument}: RANGE mode - LONG at support (RSI={rsi_value:.1f})")
         
         if signal:
-            logger.info(f"{instrument}: [SIGNAL] {signal} at {entry_level:.5f} | Regime={regime} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | Trend={trend_direction}")
+            logger.info(f"{instrument}: [SIGNAL] {signal} at {entry_level:.5f} | Regime={regime} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | Trend={trend_direction}")
         
         return signal, rsi_value, regime, adx_value, entry_level, level_type
     
