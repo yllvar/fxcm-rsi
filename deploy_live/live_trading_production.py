@@ -56,9 +56,12 @@ try:
     from economic_event_alerts import EconomicEventAlert
     from rate_differential_analysis import RateDifferentialAnalysis
     ECONOMIC_DATA_ENABLED = True
-except ImportError:
+except ImportError as e:
     ECONOMIC_DATA_ENABLED = False
-    logging.warning("Economic data modules not found - alerts disabled")
+    logging.warning(f"Economic data modules not found - alerts disabled: {e}")
+except Exception as e:
+    ECONOMIC_DATA_ENABLED = False
+    logging.warning(f"Economic data modules error: {e}")
 
 os.makedirs('logs', exist_ok=True)
 os.makedirs('results', exist_ok=True)
