@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.10-slim
 
 WORKDIR /app
 
@@ -11,10 +11,8 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 RUN pip install --no-cache-dir pandas numpy requests
 
-# Install forexconnect (try multiple sources)
-RUN pip install --no-cache-dir forexconnect || \
-    pip install --no-cache-dir https://fxcodebase.com/bin/ForexConnectAPI-1.6.43-py3-none-any.whl || \
-    echo "WARNING: forexconnect not installed - may need manual installation"
+# Install forexconnect (Python 3.10 compatible)
+RUN pip install --no-cache-dir forexconnect==1.6.43
 
 # Copy the live trading script and economic data modules
 COPY live_trading_production.py .
