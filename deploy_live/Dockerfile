@@ -1,6 +1,6 @@
-FROM python:3.11-slim
+FROM python:3.7-slim
 
-# Force rebuild v2
+# Force rebuild v3 - Python 3.7 for forexconnect compatibility
 WORKDIR /app
 
 # Install system dependencies
