@@ -1,6 +1,6 @@
 [build]
 builder = "nixpacks"
-buildCommand = "pip install pandas==2.1.4 numpy==1.26.3 requests==2.31.0 forexconnect==1.6.43 || pip install pandas numpy requests"
+buildCommand = "pip install pandas numpy forexconnect || pip install pandas numpy"
 
 [deploy]
 startCommand = "python live_trading_production.py"
