@@ -1,6 +1,7 @@
+ARG CACHE_BUST=2026-04-16-v5
 FROM python:3.7-slim
 
-# Force rebuild v4 - Python 3.7 for forexconnect
+# Force rebuild v5 - Python 3.7 for forexconnect
 WORKDIR /app
 
 # Install system dependencies
