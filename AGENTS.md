@@ -88,6 +88,8 @@ import common_samples
 - Root directory contains Python scripts (`.py`) and documentation (`.md`, `.zip`, `.7z`).
 - No formal project structure (e.g., `src/`, `tests/`) is present.
 - Scripts are standalone examples for specific API operations.
+- **Single deployment file**: `live_trading_production.py` (deployed to Railway via root `Dockerfile` and `railway.toml`)
+- **No duplicate directories**: `deploy_live/` was removed in v5.4 to avoid confusion.
 
 ### Implementation Scripts
 The following scripts demonstrate EUR/USD market data fetching:
@@ -116,75 +118,79 @@ This repository includes comprehensive documentation for working with market dat
 4. **Error Handling**: Common errors and solutions
 5. **Best Practices**: Connection management, data processing, and performance optimization
 
+### Current Live Strategy (v5.4 - ATR-Based Stop Loss)
 
+- **Version:** 5.4 (ATR-Based SL + Trailing Stop)
+- **File:** `live_trading_production.py` (root directory - single source of truth)
+- **Strategy:** Hybrid Approach (Price action + RSI + DI) with ATR-based dynamic SL
 
-#### v5.3: Proper Trailing Stop Discovery Discovery
+#### v5.4 Key Features
 
-**Previous behavior (v5.1):**
-- At +15 pips: CLOSE position immediately
-- Trades never reached TP at +20 pips
-- Result: +15 pips max
+| Feature | Impact | Status |
+|---------|--------|--------|
+| Price action trigger | Immediate, no lag | ✅ Active |
+| RSI confirmation (40/60) | 76.5% WR | ✅ Active |
+| DI trend filter | Trend alignment | ✅ Active |
+| Swing point detection | Structural levels | ✅ Active |
+| Entry distance filter (30 pips) | Skip late entries | ✅ Active |
+| **ATR-based SL (1.5x H1 ATR, min 25)** | **+11% WR, +392 pips** | ✅ **NEW v5.4** |
+| Proper trailing stop (+15/+5) | Allows TP hits | ✅ Active |
+| Session filter | REMOVED | ❌ Disabled |
 
-**New behavior (v5.3):**
-- At +15 pips: ACTIVATE trailing, move SL to +5 pips
-- If price reaches +20 pips: TP HIT (+20 pips)
-- If price reverses to +5 pips: TRAILING SL HIT (+5 pips)
-- If price never reaches +15 pips: SL HIT (-20 pips)
+#### v5.4: ATR-Based Stop Loss (April 18, 2026)
+
+**Problem:** Fixed 20-pip SL was placed too close to recent support/resistance levels. Investigation showed EUR/JPY SL was only 1.1 pips below the recent H4 low, causing premature stops.
+
+**Solution:** SL = max(ATR_H1 * 1.5, 25 pips). Uses H1 ATR for volatility-adaptive stop placement with a minimum floor of 25 pips.
+
+**Backtest results (90 days, 3 pairs):**
+
+| Configuration | Trades | Win Rate | Pips | Profit Factor |
+|---------------|--------|----------|------|---------------|
+| Fixed 20/20 (v5.3) | 608 | 64.0% | 2,050 | 1.47 |
+| H1 ATR No Min + Trail | 586 | 73.5% | 2,274 | 1.46 |
+| **H1 ATR Min25 + Trail (v5.4)** | **581** | **75.0%** | **2,442** | **1.50** |
+| H4 ATR No Min + Trail | 527 | 87.1% | 3,288 | 1.74 |
+
+H4 ATR had higher WR but avg SL = 67.6 pips (too risky per trade). H1 Min 25 is the sweet spot.
+
+**Implementation:**
+- ATR calculated on H1 data (same timeframe as RSI)
+- SL distance = max(ATR * 1.5, 25 pips)
+- `sl_pips` passed from signal generation to order placement to position management
+- `position_sl_pips` dict stores per-position SL for manage_positions()
+
+**SL Distribution (H1 Min 25):**
+- 20-30 pips: 43%
+- 30-40 pips: 35%
+- 40-50 pips: 14%
+- 50+ pips: 8%
+
+#### v5.3: Proper Trailing Stop (April 17, 2026)
+
+**Previous behavior (v5.1):** Close position at +15 pips
+**New behavior (v5.3):** At +15 pips, activate trailing SL at +5 pips
 
 **Expected outcomes:**
 - Best case: +20 pips (TP)
 - Worst case (after trailing): +5 pips
-- Worst case (before trailing): -20 pips
+- Worst case (before trailing): varies by ATR (avg ~34 pips with v5.4)
 
-#### v5.1: Entry Distance Filter
+#### v5.1: Entry Distance Filter (April 16, 2026)
 
 **Problem:** Swing points become stale in strong trends, causing entries 50-70 pips from swing point.
 
 **Solution:** Skip trades if entry distance > 30 pips from swing point.
 
-**Evidence:**
-- Entries <= 30 pips: 75-85% WR
-- Entries > 50 pips: 73% WR
-
-#### v5.0: Hybrid Approach Details
+#### v5.0: Hybrid Approach (April 16, 2026)
 
 **Signal Logic:**
 - **LONG:** Price breaks swing high + RSI > 40 + DI+ > DI-
 - **SHORT:** Price breaks swing low + RSI < 60 + DI- > DI+
 
-**Key Discovery (April 16, 2026):**
-- RSI 30/70 extremes produced **ZERO trades** in 90 days
-- RSI mid-range (40-60) has **higher win rate** than extremes
-- Price action is **immediate**, RSI is **lagging**
-
-**RSI Range Analysis:**
-| RSI Range | Trades | Win Rate | P/L |
-|-----------|--------|----------|-----|
-| 50-60 | 26 | **96.2%** | +480 pips |
-| 40-50 | 14 | **92.9%** | +240 pips |
-| 60-70 | 28 | 82.1% | +360 pips |
-| 70-100 | 49 | 67.3% | +340 pips |
-| 0-30 | 25 | 60.0% | +100 pips |
-
-**Why RSI is Lagging:**
-1. Derived from price, not direct
-2. Smoothed (14-period moving average)
-3. Time-averaged (needs historical data)
-4. Bounded (0-100 scale)
-
-**Professional RSI Usage:**
-- RSI as **confirmation**, not trigger
-- RSI midline (50) more important than extremes
-- Dynamic zones based on trend
-- Combine with price structure
-
 #### Session Filter Removed
 
 **Reason:** Skipping 62.5% of trading time is not wise. Markets have ranges and profitable trades during all sessions.
-
-**Impact:**
-- Before: 9 hours trading window (Tokyo only)
-- After: 24 hours trading window (all sessions)
 
 #### Key Parameters
 
@@ -202,6 +208,12 @@ SWING_LOOKBACK = 3  # Bars to look for swing points
 # Entry Distance Filter (v5.1)
 MAX_ENTRY_DISTANCE_PIPS = 30  # Maximum distance from swing point
 
+# v5.4: ATR-Based Stop Loss
+TP_PIPS = 20                 # Fixed TP target
+MIN_SL_PIPS = 25             # Minimum SL distance (ATR floor)
+ATR_PERIOD = 14              # ATR calculation period
+ATR_SL_MULTIPLIER = 1.5      # SL = ATR * multiplier
+
 # Trailing Stop (v5.3)
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing at +15 pips
 TRAIL_STOP_PIPS = 5       # Move SL to +5 pips when trailing
@@ -211,32 +223,25 @@ ADX_STRONG_TREND = 40
 ADX_RANGE = 25
 
 # Risk Management
-TP_PIPS = 20
-MIN_SL_PIPS = 25  # ATR floor (was SL_PIPS = 20 fixed)
-ATR_PERIOD = 14
-ATR_SL_MULTIPLIER = 1.5  # SL = 1.5x ATR
 POSITION_SIZE = 100000
 MAX_OPEN_POSITIONS = 3
 ```
 
 #### Backtest Results (90 days)
 
-**Hybrid Approach (v5.0):**
-| Approach | Trades | Win Rate | P/L |
-|----------|--------|----------|-----|
-| Current (RSI 30/70) | **0** | N/A | N/A |
-| Professional (RSI 50 bias) | 160 | 76.2% | +1680 pips |
-| **Hybrid (Price + RSI)** | **162** | **76.5%** | **+1720 pips** |
-
-**First Live Trade (April 16, 2026):**
-- AUD/JPY LONG at 10:27 UTC
-- Entry: 114.00100
-- Signal: Price broke swing high 113.40500, RSI=53.4 > 40, +DI=40.6 > -DI=14.1
+**v5.4 ATR-Based SL (H1 Min 25 + Trail):**
+| Pair | Trades | Win Rate | P/L |
+|------|--------|----------|-----|
+| EUR/JPY | 196 | 70.9% | +433 pips |
+| GBP/JPY | 165 | 76.4% | +701 pips |
+| AUD/JPY | 220 | 77.7% | +1308 pips |
+| **Total** | **581** | **75.0%** | **+2442 pips** |
 
 #### Documentation
 
 - **HYBRID_APPROACH_V5.md**: Complete documentation of the hybrid approach
-- **backtest_professional_rsi.py**: Backtest comparison script
+- **backtest_atr_configurations.py**: Backtest comparing ATR configurations
+- **backtest_atr_sl.py**: Backtest comparing ATR SL vs fixed SL
 
 ### Migration Resources
 - **migration_prompt.md**: Complete guide for migrating from IC Markets REST API to ForexConnectAPI
@@ -246,4 +251,4 @@ MAX_OPEN_POSITIONS = 3
 - **.env.example**: Environment variable template for secure credential storage
 
 ## 5. Cursor/Copilot Rules
-No `.cursor/rules/` or `.github/copilot-instructions.md` files were found in the repository. Existing guidelines in this `AGENTS.md` should be followed.
+No `.cursor/rules/` or `.github/copilot-instructions.md` files were found in this repository. Existing guidelines in this `AGENTS.md` should be followed.

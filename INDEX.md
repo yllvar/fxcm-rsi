@@ -2,9 +2,8 @@
 
 ## Quick Start
 
-1. **Run Tests**: `python -m pytest tests/test_live_trading.py -v`
-2. **Verify Live**: `python tests/verify_live_trading.py`
-3. **Check Railway**: `railway logs --tail`
+1. **Verify Live**: `python test_v4_signals.py`
+2. **Check Railway**: `railway logs --tail`
 
 ## Documentation Files
 
@@ -12,100 +11,72 @@
 
 | File | Description |
 |------|-------------|
-| [STRATEGY_DOCUMENTATION.md](STRATEGY_DOCUMENTATION.md) | **Complete strategy documentation** - Everything we learned |
-| [HALF_KELLY_IMPLEMENTATION.md](HALF_KELLY_IMPLEMENTATION.md) | **Half Kelly compounding** - Position sizing, projections, deployment |
-| [VERIFIED_RESULTS.md](VERIFIED_RESULTS.md) | Railway verification results |
-| [QUICK_REFERENCE.md](QUICK_REFERENCE.md) | One-page cheat sheet |
-
-### Test Suite
-
-| File | Description |
-|------|-------------|
-| [tests/test_live_trading.py](tests/test_live_trading.py) | 25 unit tests |
-| [tests/verify_live_trading.py](tests/verify_live_trading.py) | Live verification script |
-| [tests/README.md](tests/README.md) | Test documentation |
+| [AGENTS.md](AGENTS.md) | **Complete strategy guide** - v5.4 ATR-based SL, parameters, backtest results |
+| [HYBRID_APPROACH_V5.md](HYBRID_APPROACH_V5.md) | Hybrid approach documentation |
+| [backtest_atr_configurations.py](backtest_atr_configurations.py) | **v5.4 backtest** - 6 ATR configurations compared |
+| [backtest_atr_sl.py](backtest_atr_sl.py) | ATR SL vs fixed SL backtest |
 
 ### Deployment
 
 | File | Description |
 |------|-------------|
-| [RAILWAY_DEPLOYMENT.md](RAILWAY_DEPLOYMENT.md) | Railway deployment guide |
-| `deploy_live/` | Deployment files (Dockerfile, wheel, etc.) |
+| [Dockerfile](Dockerfile) | Docker build for Railway |
+| [railway.toml](railway.toml) | Railway configuration |
+| `live_trading_production.py` | Main script (single source of truth) |
 
 ### Implementation
 
 | File | Description |
 |------|-------------|
-| [live_trading_production.py](live_trading_production.py) | Main live trading script |
-| [live_trading.py](live_trading.py) | Local testing script |
-| [test_connection.py](test_connection.py) | FXCM connection test |
+| [live_trading_production.py](live_trading_production.py) | **Main live trading script (v5.4)** |
+| [config.py](config.py) | FXCM credentials configuration |
+| [verify_trade_data.py](verify_trade_data.py) | Trade data verification tool |
+| [verify_trade_entry.py](verify_trade_entry.py) | Trade entry verification tool |
 
-## Key Discoveries
+## Current Strategy (v5.4 - ATR-Based Stop Loss)
 
-### 1. Exit Method Determines Win Rate
+### Signal Logic (Hybrid Approach)
 
-**Most Important Finding:**
+| Condition | Action |
+|-----------|--------|
+| Price breaks swing HIGH + RSI > 40 + DI+ > DI- | Enter LONG |
+| Price breaks swing LOW + RSI < 60 + DI- > DI+ | Enter SHORT |
+| Entry distance > 30 pips from swing | SKIP |
 
-| Exit Method | Win Rate | Expectancy |
-|-------------|----------|------------|
-| Bar close | ~56% | ~0 (unprofitable) |
-| **Fixed TP/SL** | **~77%** | **+4 pips** |
+### Exit (v5.4)
 
-The question changes from "Does price close in my favor?" to "Does price hit 10 pips before hitting 10 pips against me?"
+| Component | Value | Notes |
+|-----------|-------|-------|
+| TP | +20 pips (fixed) | |
+| SL | max(ATR_H1 * 1.5, 25) pips | ATR-based, v5.4 |
+| Trailing activate | +15 pips | v5.3 |
+| Trailing stop | +5 pips | v5.3 |
 
-### 2. Use Completed Bar, Not Current Bar
+### Expected Outcomes
 
-```python
-# CORRECT - Use completed bar
-rsi = df['RSI'].iloc[-2]
+| Scenario | Pips |
+|----------|------|
+| Best case (TP hit) | +20 |
+| Trailing stop hit | +5 |
+| SL hit (varies by ATR) | avg -34 |
 
-# WRONG - Using current incomplete bar
-rsi = df['RSI'].iloc[-1]  # Changes every tick!
-```
+## Validated Performance (Backtest: 90 days)
 
-### 3. D1 Trend Requires ALL 3 Bars
+### v5.4 ATR-Based SL (H1 Min 25 + Trail)
 
-```python
-# CORRECT - All 3 must agree
-if all(recent['Close'] > recent['SMA']):
-    trend = 'UP'
-elif all(recent['Close'] < recent['SMA']):
-    trend = 'DOWN'
-else:
-    trend = 'NEUTRAL'
+| Pair | Trades | Win Rate | P/L |
+|------|--------|----------|-----|
+| EUR/JPY | 196 | 70.9% | +433 pips |
+| GBP/JPY | 165 | 76.4% | +701 pips |
+| AUD/JPY | 220 | 77.7% | +1308 pips |
+| **Total** | **581** | **75.0%** | **+2442 pips** |
 
-# WRONG - Majority vote
-if sum(recent['Close'] > recent['SMA']) >= 2:  # NO!
-```
+### v5.4 vs v5.3 Comparison
 
-## Strategy Rules Summary
-
-### Entry
-
-| Signal | RSI | Trend | Action |
-|--------|-----|-------|--------|
-| LONG | < 30 | UP | Buy at ask |
-| SHORT | > 70 | DOWN | Sell at bid |
-
-### Exit
-
-| Direction | TP | SL |
-|-----------|----|----|
-| LONG | +10 pips | -10 pips |
-| SHORT | -10 pips | +10 pips |
-
-## Validated Performance
-
-| Metric | Value |
-|--------|-------|
-| Win Rate | 77% |
-| Expectancy | +4 pips/trade |
-| Trades/Year | ~158 |
-| Avg Bars to TP | 1.1 |
-| Position Sizing | Half Kelly (27%) |
-| Capital Cap | $100 (stress test) |
-| Expected Monthly Return | +145% |
-| Bust Risk | < 0.1%/month |
+| Config | Trades | WR | Pips | PF |
+|--------|--------|-----|------|-----|
+| Fixed 20/20 (v5.3) | 608 | 64.0% | 2,050 | 1.47 |
+| **ATR 1.5x H1 Min25 + Trail (v5.4)** | **581** | **75.0%** | **2,442** | **1.50** |
 
 ## Running Live Trading
 
@@ -118,15 +89,8 @@ python live_trading_production.py
 ### Railway
 
 ```bash
-cd /tmp/live_trading_deploy
 railway up
 railway logs --tail
-```
-
-### Monitor Performance
-
-```bash
-python enhanced_monitor.py
 ```
 
 ### Environment Variables
@@ -142,15 +106,16 @@ FXCM_CONNECTION=Demo
 
 ### No signals?
 
-1. Check RSI is actually < 30 or > 70
-2. Check D1 trend matches (UP for LONG, DOWN for SHORT)
-3. Verify using completed bar (iloc[-2])
+1. Check RSI is in range (40-60 for signals)
+2. Check DI trend direction matches signal
+3. Verify using completed H4 bar (iloc[-2]) for DI
+4. Check entry distance < 30 pips from swing point
 
-### Wrong RSI?
+### Wrong SL calculation?
 
-1. Ensure using completed bar, not current
-2. Check RSI calculation uses SMA method
-3. Verify enough data (minimum 15 bars)
+1. ATR is calculated on H1 data (14-period)
+2. SL = max(ATR_H1 * 1.5, 25) pips
+3. Check position_sl_pips dict in logs
 
 ### Platform issues?
 
@@ -162,45 +127,39 @@ FXCM_CONNECTION=Demo
 
 ```
 ForexConnectAPI-master/
-├── STRATEGY_DOCUMENTATION.md       ← Complete strategy documentation
-├── HALF_KELLY_IMPLEMENTATION.md    ← Half Kelly compounding docs (NEW)
-├── VERIFIED_RESULTS.md             ← Verification results
-├── QUICK_REFERENCE.md              ← One-page summary
-├── RAILWAY_DEPLOYMENT.md           ← Deployment guide
-├── live_trading_production.py      ← Main script (Half Kelly + reconnect)
-├── enhanced_monitor.py             ← Live performance monitor
-├── live_trading.py                 ← Local testing
-├── test_connection.py              ← Connection test
-└── tests/
-    ├── test_live_trading.py        ← 25 unit tests
-    ├── verify_live_trading.py      ← Live verification
-    └── README.md                   ← Test docs
-
-deploy_live/
-├── Dockerfile                      ← Python 3.7 + forexconnect
-├── requirements.txt                ← Dependencies
-├── forexconnect-*.whl             ← Linux wheel
-├── railway.json                   ← Railway config
-└── live_trading_production.py     ← Deployment script (Half Kelly)
+├── live_trading_production.py      ← Main script (v5.4, single source of truth)
+├── Dockerfile                      ← Docker build for Railway
+├── railway.toml                    ← Railway config
+├── config.py                       ← FXCM credentials
+├── economic_event_alerts.py         ← Economic data module
+├── rate_differential_analysis.py   ← Rate analysis module
+├── AGENTS.md                       ← Complete strategy guide
+├── backtest_atr_configurations.py   ← v5.4 ATR backtest (6 configs)
+├── backtest_atr_sl.py              ← ATR SL vs fixed SL backtest
+├── backtest_hybrid_entry_distance.py ← Entry distance backtest
+└── [other analysis/backtest scripts]
 ```
 
 ---
 
-*Last updated: 2026-04-04*
+*Last updated: 2026-04-18*
 
 ## Changelog
 
-### 2026-04-04 - Half Kelly Implementation
-- Changed `COMPOUND_PCT` from 1.0 to 0.27 (Half Kelly)
-- Added `CAPITAL_CAP = $100` for stress testing
-- Implemented dynamic position sizing based on Kelly formula
-- Added auto-reconnection logic for FXCM session drops
-- Deployed to Railway with Half Kelly active
-- Created `HALF_KELLY_IMPLEMENTATION.md` documentation
-- Updated INDEX.md with new documentation and metrics
+### 2026-04-18 - v5.4 (ATR-Based Stop Loss)
+- **ATR-based SL**: max(ATR_H1 * 1.5, 25 pips) instead of fixed 20 pips
+- **Backtest**: 75% WR, +2442 pips, PF 1.50 (vs 64% WR, +2050 pips, PF 1.47)
+- **Removed deploy_live/ directory**: Single source of truth
+- **Bug fix**: Added missing sl_pips to all early returns in get_adaptive_signal()
 
-### Previous
-- Initial strategy validation (77% win rate)
-- Railway deployment setup
-- Risk management features (spread check, drawdown protection)
-- Test suite (25 unit tests)
+### 2026-04-17 - v5.3 (Proper Trailing Stop)
+- At +15 pips: activate trailing, move SL to +5 pips (instead of closing)
+- Allows TP hits at +20 pips
+
+### 2026-04-16 - v5.1 (Entry Distance Filter)
+- Skip trades if entry distance > 30 pips from swing point
+
+### 2026-04-16 - v5.0 (Hybrid Approach)
+- Price action trigger + RSI confirmation + DI trend filter
+- RSI 40/60 thresholds (not 30/70)
+- Removed session filter
