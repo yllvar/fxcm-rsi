@@ -857,7 +857,7 @@ class RSILiveTrader:
         # Get H4 data for swing points and trend
         df_h4 = self.get_historical_data(instrument, 'H4', days=10)
         if df_h4 is None or len(df_h4) < 30:
-            return None, None, 'UNKNOWN', 0, None, None, 0
+            return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
         df_h4 = self.calculate_rsi(df_h4, RSI_PERIOD)
         df_h4 = self.calculate_adx(df_h4, 14)
@@ -866,7 +866,7 @@ class RSILiveTrader:
         # Get H1 data for RSI confirmation and ATR
         df_h1 = self.get_historical_data(instrument, 'H1', days=5)
         if df_h1 is None or len(df_h1) < 30:
-            return None, None, 'UNKNOWN', 0, None, None, 0
+            return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
         df_h1 = self.calculate_rsi(df_h1, RSI_PERIOD)
         df_h1 = self.calculate_atr(df_h1, ATR_PERIOD)
@@ -928,7 +928,7 @@ class RSILiveTrader:
         max_spread = PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0)
         if spread > max_spread * 2:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
-            return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None
+            return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips
         
         # Get recent swing points
         swing_high, swing_high_idx = self.get_recent_swing(df_h4, swing_type='high')
@@ -1088,7 +1088,7 @@ class RSILiveTrader:
     
     def get_h4_signal(self, instrument):
         """Legacy method - use get_adaptive_signal instead"""
-        signal, rsi, regime, adx, entry_level, level_type = self.get_adaptive_signal(instrument)
+        signal, rsi, regime, adx, entry_level, level_type, sl_pips = self.get_adaptive_signal(instrument)
         return signal, rsi
     
     def get_open_positions(self, instrument=None):
