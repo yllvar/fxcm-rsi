@@ -1,6 +1,6 @@
 # Strategy Documentation
 
-## Current Strategy: Session Filter v4.1
+## Current Strategy: Hybrid Approach v5.3
 
 This document outlines the current live trading strategy and its evolution.
 
@@ -8,8 +8,8 @@ This document outlines the current live trading strategy and its evolution.
 
 ## Strategy Overview
 
-**Name:** Session Filter Strategy  
-**Version:** 4.1 (Session Filter - Tokyo Session Only)  
+**Name:** Hybrid Approach Strategy  
+**Version:** 5.3 (Proper Trailing Stop)  
 **Platform:** Railway (24/7 automated trading)  
 **Broker:** FXCM Demo Account
 
@@ -22,68 +22,88 @@ This document outlines the current live trading strategy and its evolution.
 - Auto-reconnects if session is lost
 - Keep-alive ping every 10 iterations
 
-### 2. Session Filter (NEW in v4.1)
-- **Tokyo Session Only** for JPY pairs (00:00-09:00 UTC)
-- **Session Detection:** Based on UTC hour
-- **Pair-Session Mapping:** Each pair has allowed sessions
-- **Skip Logic:** If pair not in allowed session, skip trading
+### 2. Hybrid Signal Generation (v5.0)
+- **Price action as trigger** - Swing high/low breakouts
+- **RSI as confirmation** - RSI > 40 (LONG) or RSI < 60 (SHORT)
+- **DI as trend filter** - DI+ > DI- (LONG) or DI- > DI+ (SHORT)
 
-### 3. Spread Check
+### 3. Entry Distance Filter (v5.1)
+- Skip trades if entry > 30 pips from swing point
+- Based on backtest: entries <= 30 pips have 75-85% WR
+
+### 4. Spread Check
 - Skip orders when spread > 15 pips
 - Warning when spread > 10 pips
-- SL buffer (1.5x) for validation
 
-### 4. Level Detection (Level Hunter - v4.0)
-- **EUR/JPY, GBP/JPY, AUD/JPY:** NO trend filter
-  - At support level → LONG
-  - At resistance level → SHORT
-
-### 5. Level Confirmation (Fibonacci)
-- Fibonacci retracement levels: 23.6%, 38.2%, 50%, 61.8%, 78.6%
-- Entry requires price within 25 pips of level
-
-### 6. Trailing Stop
-- Activates at +15 pips profit
-- Full close (demo account can't do partial)
+### 5. Proper Trailing Stop (v5.3)
+- At +15 pips: move SL to +5 pips (don't close)
+- If price reaches +20 pips: TP HIT
+- If price reverses to +5 pips: TRAILING SL HIT
+- If price never reaches +15 pips: SL HIT at -20 pips
 
 ---
 
-## Parameters (v4.1)
+## Parameters (v5.3)
 
 ```python
-# Session Filter (v4.1)
-SESSION_FILTER_ENABLED = True
-TOKYO_SESSION_START = 0    # 00:00 UTC
-TOKYO_SESSION_END = 9      # 09:00 UTC
-LONDON_SESSION_START = 7  # 07:00 UTC
-LONDON_SESSION_END = 16   # 16:00 UTC
-NY_SESSION_START = 13     # 13:00 UTC
-NY_SESSION_END = 21       # 21:00 UTC
+# Hybrid Approach (v5.0)
+RSI_LONG_CONFIRM = 40      # RSI > 40 for LONG confirmation
+RSI_SHORT_CONFIRM = 60     # RSI < 60 for SHORT confirmation
+SWING_LOOKBACK = 3         # Bars to look for swing points
 
-# Pair-Session Mapping
-PAIR_SESSION_MAP = {
-    'EUR/JPY': ['TOKYO'],
-    'GBP/JPY': ['TOKYO'],
-    'AUD/JPY': ['TOKYO'],
-    'USD/JPY': ['TOKYO'],
-    'EUR/USD': ['LONDON', 'NEW_YORK'],
-    'GBP/USD': ['LONDON', 'NEW_YORK'],
-    'USD/CAD': ['NEW_YORK'],
-}
+# Entry Distance Filter (v5.1)
+MAX_ENTRY_DISTANCE_PIPS = 30  # Maximum distance from swing point
 
-# Level Hunter - Most pairs (no trend filter)
-LEVEL_DISTANCE_PIPS = 25     # Max distance to level
+# Trailing Stop (v5.3)
+TRAIL_ACTIVATE_PIPS = 15   # Activate trailing at +15 pips
+TRAIL_STOP_PIPS = 5        # Move SL to +5 pips when trailing
+
+# Risk Management
 TP_PIPS = 20               # Take profit
 SL_PIPS = 20               # Stop loss
-TRAIL_ACTIVATE_PIPS = 15   # Trailing trigger
-MAX_SPREAD_TO_TRADE = 15   # Skip high spread
-POSITION_SIZE = 100000      # 100K units
+POSITION_SIZE = 100000     # 100K units
 MAX_OPEN_POSITIONS = 3     # Max 3 positions
 
-# Regime Detection
-ADX_STRONG_TREND = 40      # Trend threshold
-ADX_RANGE = 25             # Range threshold
+# Session Filter (DISABLED in v5.0)
+SESSION_FILTER_ENABLED = False  # Trade all sessions
+
+# Regime Detection (for logging only)
+ADX_STRONG_TREND = 40
+ADX_RANGE = 25
 ```
+
+---
+
+## ⚠️ Key Discoveries
+
+### 1. RSI is Lagging (v5.0)
+
+**RSI is a lagging indicator by design:**
+- Derived from price, not direct
+- Smoothed (14-period moving average)
+- RSI extremes (30/70) produced ZERO trades in backtest
+- RSI mid-range (40-60) has higher win rate (75-85%)
+
+**Solution:** Use RSI as confirmation, not trigger.
+
+### 2. Entry Distance Matters (v5.1)
+
+**Swing point detection issue:**
+- Swing points require 3 bars on each side to confirm
+- In strong trends, no new swing points are confirmed
+- Old swing points become stale (44 bars = 7.3 days old)
+- Entry signals trigger when price is 50-70 pips above swing point
+
+**Solution:** Skip trades if entry distance > 30 pips from swing point.
+
+### 3. Trailing Stop Was Not Trailing (v5.3)
+
+**Previous behavior:**
+- At +15 pips: CLOSE position immediately
+- Trades never reached TP at +20 pips
+- Result: +15 pips max, missed potential +20 pips
+
+**Solution:** At +15 pips, move SL to +5 pips (don't close).
 
 ---
 
@@ -93,82 +113,31 @@ ADX_RANGE = 25             # Range threshold
 |-----------|-------|
 | Take Profit | +20 pips |
 | Stop Loss | -20 pips |
-| Trailing Stop | +15 pips (full close) |
+| Trailing Activation | +15 pips |
+| Trailing SL Level | +5 pips |
 | Max Positions | 3 |
-| Session Filter | Tokyo only (00:00-09:00 UTC) |
+| Entry Distance Limit | 30 pips |
 
 ---
 
 ## Trading Pairs
 
-| Pair | Strategy | Session | Backtest Win% | Backtest Pips |
-|------|----------|---------|---------------|---------------|
-| EUR/JPY | Level Hunter | Tokyo | 77.4% | +580 |
-| GBP/JPY | Level Hunter | Tokyo | 87.7% | +1220 |
-| AUD/JPY | Level Hunter | Tokyo | 79.5% | +1040 |
+| Pair | Strategy | Backtest Win% | Backtest Pips |
+|------|----------|---------------|---------------|
+| EUR/JPY | Hybrid | 76.5% | +1720 (combined) |
+| GBP/JPY | Hybrid | 76.5% | +1720 (combined) |
+| AUD/JPY | Hybrid | 76.5% | +1720 (combined) |
 
 ---
 
 ## Performance (Backtest: 90 days)
 
-**Session Filter Impact:**
-| Filter | Trades | Win Rate | Total Pips |
-|--------|--------|----------|------------|
-| No Filter | 112 | 49.1% | -40 |
-| **Tokyo Session Only** | **44** | **52.3%** | **+40** ✅ |
-| London-NY Overlap | 24 | 41.7% | -80 ❌ |
-
-**Key Finding:** Tokyo session is optimal for JPY pairs.
-
----
-
-## Why Session Filter Works
-
-### The Problem with Trading All Sessions
-- JPY pairs have different liquidity during different sessions
-- London-NY overlap (13:00-21:00 UTC) is unprofitable for JPY pairs
-- Tokyo session (00:00-09:00 UTC) has better liquidity for JPY pairs
-
-### The Solution
-- **Tokyo Session Only:** Trade JPY pairs only during Asian hours
-- **Better Liquidity:** JPY pairs have tighter spreads during Tokyo session
-- **Less Competition:** Fewer USD/EUR traders active during Tokyo hours
-
-### Evidence
-- Backtest: 90 days, 3 JPY pairs
-- Tokyo Session: 44 trades, +40 pips, 52.3% WR
-- No Filter: 112 trades, -40 pips, 49.1% WR
-- **+80 pips improvement with session filter**
-
----
-
-## Session Detection Details
-
-### Session Definitions (UTC)
-| Session | Start | End | Active Pairs |
-|---------|-------|-----|---------------|
-| TOKYO | 00:00 | 09:00 | EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY |
-| LONDON | 07:00 | 16:00 | EUR/USD, GBP/USD |
-| NEW_YORK | 13:00 | 21:00 | EUR/USD, GBP/USD, USD/CAD |
-| CLOSED | 21:00 | 00:00 | None |
-
-### Session Overlap Handling
-- **Tokyo-London (07:00-09:00):** Tokyo takes precedence
-- **London-NY (13:00-16:00):** London takes precedence
-- **Implementation:** if-elif-else order determines precedence
-
----
-
-## Known Issues Resolved
-
-| Issue | Solution | Version |
-|-------|----------|---------|
-| JPY pairs losing in London-NY overlap | Session filter (Tokyo only) | v4.1 |
-| H4 trend giving false signals | Remove trend filter (Level Hunter) | v4.0 |
-| Connection drops | Auto-reconnect | v3.5.1 |
-| Login failures | Retry with backoff | v3.5.1 |
-| SL validation | Spread check + buffer | v3.5.2 |
-| High spreads | Skip >15 pips | v3.5.2 |
+**Hybrid Approach Comparison:**
+| Approach | Trades | Win Rate | Total Pips |
+|----------|--------|----------|------------|
+| RSI 30/70 (old) | 0 | N/A | N/A |
+| Professional RSI | 160 | 76.2% | +1680 |
+| **Hybrid (v5.0)** | **162** | **76.5%** | **+1720** |
 
 ---
 
@@ -176,10 +145,19 @@ ADX_RANGE = 25             # Range threshold
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
-| **4.1** | **Apr 15, 2026** | **Session Filter - Tokyo Session Only** |
-| | | - Session filter enabled (00:00-09:00 UTC for JPY pairs) |
-| | | - Backtest: +40 pips, 52.3% WR (vs -40 pips, 49.1% WR) |
-| | | - Unit tests created (test_session_filter.py) |
+| **5.3** | **Apr 17, 2026** | **Proper Trailing Stop** |
+| | | - At +15 pips: move SL to +5 pips (don't close) |
+| | | - Allows trades to reach TP at +20 pips |
+| | | - Worst case after trailing: +5 pips |
+| **5.1** | Apr 16, 2026 | Entry Distance Filter |
+| | | - Skip trades if entry > 30 pips from swing point |
+| | | - Based on backtest: entries <= 30 pips have 75-85% WR |
+| **5.0** | Apr 16, 2026 | Hybrid Approach |
+| | | - Price action as trigger |
+| | | - RSI as confirmation (40/60) |
+| | | - DI as trend filter |
+| | | - Session filter DISABLED |
+| **4.1** | Apr 15, 2026 | Session Filter - Tokyo Session Only |
 | **4.0** | Apr 14, 2026 | Level Hunter - remove trend filter |
 | 3.5.2 | Apr 11, 2026 | Spread protection, SL fix |
 | 3.5.1 | Apr 11, 2026 | Auto-reconnect, retry |

@@ -116,66 +116,115 @@ This repository includes comprehensive documentation for working with market dat
 4. **Error Handling**: Common errors and solutions
 5. **Best Practices**: Connection management, data processing, and performance optimization
 
-### Current Live Strategy (v4.1 - Session Filter)
+### Current Live Strategy (v5.3 - Proper Trailing Stop)
 
-- **Version:** 4.1 (Session Filter - Tokyo Session Only)
-- **File:** `deploy_live/live_trading_production.py`
-- **Strategy:** Multi-timeframe (H4 + H1) with session filter for JPY pairs
+- **Version:** 5.3 (Proper Trailing Stop)
+- **File:** `live_trading_production.py`
+- **Strategy:** Price action trigger + RSI confirmation + DI trend filter + Entry distance filter + Proper trailing stop
 
-#### v4.1 Key Features (Session Filter)
-
-| Feature | Impact | Status |
-|---------|--------|--------|
-| Tokyo session filter | +40 pips, 52.3% WR | ✅ Active |
-| H1 RSI for entry timing | +160 pips | ✅ Included |
-| TREND Mode signals | +940 pips | ✅ Included |
-| Volume Profile levels | +2860 pips | ✅ Included |
-
-#### Session Filter Details
-
-**Tokyo Session Only for JPY Pairs:**
-- Hours: 00:00-09:00 UTC
-- Pairs: EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY
-- Backtest: +40 pips, 52.3% WR (vs -40 pips, 49.1% WR without filter)
-- Avoids London-NY overlap: -80 pips, 41.7% WR (unprofitable for JPY pairs)
-
-**Session Schedule:**
-- TOKYO: 00:00-09:00 UTC (JPY pairs)
-- LONDON: 07:00-16:00 UTC (EUR/USD, GBP/USD)
-- NEW_YORK: 13:00-21:00 UTC (EUR/USD, GBP/USD, USD/CAD)
-- CLOSED: 21:00-00:00 UTC (no trading)
-
-#### Removed Features (Too Restrictive)
+#### v5.3 Key Features (Proper Trailing Stop)
 
 | Feature | Impact | Status |
 |---------|--------|--------|
-| OBV Divergence filter | 0 trades | ❌ Removed |
-| Volume confirmation | Reduces trades | ❌ Removed |
-| Trend filter in RANGE | Too restrictive | ❌ Removed |
+| Price action trigger | Immediate, no lag | ✅ Active |
+| RSI confirmation (40/60) | 76.5% WR | ✅ Active |
+| DI trend filter | Trend alignment | ✅ Active |
+| Swing point detection | Structural levels | ✅ Active |
+| Entry distance filter | Skip late entries | ✅ Active |
+| Proper trailing stop | Allows TP hits | ✅ Active |
+| Session filter | REMOVED | ❌ Disabled |
+
+#### v5.3: Proper Trailing Stop Discovery
+
+**Previous behavior (v5.1):**
+- At +15 pips: CLOSE position immediately
+- Trades never reached TP at +20 pips
+- Result: +15 pips max
+
+**New behavior (v5.3):**
+- At +15 pips: ACTIVATE trailing, move SL to +5 pips
+- If price reaches +20 pips: TP HIT (+20 pips)
+- If price reverses to +5 pips: TRAILING SL HIT (+5 pips)
+- If price never reaches +15 pips: SL HIT (-20 pips)
+
+**Expected outcomes:**
+- Best case: +20 pips (TP)
+- Worst case (after trailing): +5 pips
+- Worst case (before trailing): -20 pips
+
+#### v5.1: Entry Distance Filter
+
+**Problem:** Swing points become stale in strong trends, causing entries 50-70 pips from swing point.
+
+**Solution:** Skip trades if entry distance > 30 pips from swing point.
+
+**Evidence:**
+- Entries <= 30 pips: 75-85% WR
+- Entries > 50 pips: 73% WR
+
+#### v5.0: Hybrid Approach Details
+
+**Signal Logic:**
+- **LONG:** Price breaks swing high + RSI > 40 + DI+ > DI-
+- **SHORT:** Price breaks swing low + RSI < 60 + DI- > DI+
+
+**Key Discovery (April 16, 2026):**
+- RSI 30/70 extremes produced **ZERO trades** in 90 days
+- RSI mid-range (40-60) has **higher win rate** than extremes
+- Price action is **immediate**, RSI is **lagging**
+
+**RSI Range Analysis:**
+| RSI Range | Trades | Win Rate | P/L |
+|-----------|--------|----------|-----|
+| 50-60 | 26 | **96.2%** | +480 pips |
+| 40-50 | 14 | **92.9%** | +240 pips |
+| 60-70 | 28 | 82.1% | +360 pips |
+| 70-100 | 49 | 67.3% | +340 pips |
+| 0-30 | 25 | 60.0% | +100 pips |
+
+**Why RSI is Lagging:**
+1. Derived from price, not direct
+2. Smoothed (14-period moving average)
+3. Time-averaged (needs historical data)
+4. Bounded (0-100 scale)
+
+**Professional RSI Usage:**
+- RSI as **confirmation**, not trigger
+- RSI midline (50) more important than extremes
+- Dynamic zones based on trend
+- Combine with price structure
+
+#### Session Filter Removed
+
+**Reason:** Skipping 62.5% of trading time is not wise. Markets have ranges and profitable trades during all sessions.
+
+**Impact:**
+- Before: 9 hours trading window (Tokyo only)
+- After: 24 hours trading window (all sessions)
 
 #### Key Parameters
 
 ```python
-# Session Filter (v4.1)
-SESSION_FILTER_ENABLED = True
-TOKYO_SESSION_START = 0    # 00:00 UTC
-TOKYO_SESSION_END = 9      # 09:00 UTC
+# Session Filter (v5.0)
+SESSION_FILTER_ENABLED = False  # Disabled - trade all sessions
 
-# Pair-Session Mapping
-PAIR_SESSION_MAP = {
-    'EUR/JPY': ['TOKYO'],
-    'GBP/JPY': ['TOKYO'],
-    'AUD/JPY': ['TOKYO'],
-    'USD/JPY': ['TOKYO'],
-}
+# Hybrid Approach Thresholds
+RSI_LONG_CONFIRM = 40   # RSI > 40 for LONG confirmation
+RSI_SHORT_CONFIRM = 60  # RSI < 60 for SHORT confirmation
 
-# Regime Detection
-ADX_STRONG_TREND = 40  # TREND mode when ADX > 40
-ADX_RANGE = 25         # RANGE mode when ADX < 25
+# Swing Point Detection
+SWING_LOOKBACK = 3  # Bars to look for swing points
 
-# RSI Thresholds
-RSI_OVERSOLD = 30
-RSI_OVERBOUGHT = 70
+# Entry Distance Filter (v5.1)
+MAX_ENTRY_DISTANCE_PIPS = 30  # Maximum distance from swing point
+
+# Trailing Stop (v5.3)
+TRAIL_ACTIVATE_PIPS = 15  # Activate trailing at +15 pips
+TRAIL_STOP_PIPS = 5       # Move SL to +5 pips when trailing
+
+# Regime Detection (for logging only)
+ADX_STRONG_TREND = 40
+ADX_RANGE = 25
 
 # Risk Management
 TP_PIPS = 20
@@ -186,13 +235,22 @@ MAX_OPEN_POSITIONS = 3
 
 #### Backtest Results (90 days)
 
-**With Session Filter (v4.1):**
-| Pair | Trades | Win Rate | P/L |
-|------|--------|----------|-----|
-| EUR/JPY | 53 | 77.4% | +580 pips |
-| GBP/JPY | 81 | 87.7% | +1220 pips |
-| AUD/JPY | 88 | 79.5% | +1040 pips |
-| **Total** | **222** | **82.0%** | **+2840 pips** |
+**Hybrid Approach (v5.0):**
+| Approach | Trades | Win Rate | P/L |
+|----------|--------|----------|-----|
+| Current (RSI 30/70) | **0** | N/A | N/A |
+| Professional (RSI 50 bias) | 160 | 76.2% | +1680 pips |
+| **Hybrid (Price + RSI)** | **162** | **76.5%** | **+1720 pips** |
+
+**First Live Trade (April 16, 2026):**
+- AUD/JPY LONG at 10:27 UTC
+- Entry: 114.00100
+- Signal: Price broke swing high 113.40500, RSI=53.4 > 40, +DI=40.6 > -DI=14.1
+
+#### Documentation
+
+- **HYBRID_APPROACH_V5.md**: Complete documentation of the hybrid approach
+- **backtest_professional_rsi.py**: Backtest comparison script
 
 ### Migration Resources
 - **migration_prompt.md**: Complete guide for migrating from IC Markets REST API to ForexConnectAPI

@@ -1,73 +1,90 @@
 # Live Trading System - Current Status
 
-**Last Updated:** April 15, 2026, 13:30 UTC  
-**Version:** 4.1 (Session Filter - Tokyo Session Only)  
-**Status:** ✅ RUNNING - Session filter active, all parameters verified
+**Last Updated:** April 17, 2026, 03:40 UTC  
+**Version:** 5.3 (Proper Trailing Stop)  
+**Status:** ✅ RUNNING - Hybrid approach with proper trailing stop
 
 ---
 
 ## Quick Summary
 
-**What:** Optimized Multi-Timeframe Strategy with Session Filter (v4.1)  
+**What:** Hybrid Approach Strategy with Proper Trailing Stop (v5.3)  
 **Where:** Railway cloud platform (24/7)  
-**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY (JPY pairs - Tokyo session only)  
-**Logic:** ADX regime detection + H1 RSI + Volume Profile levels + Session Filter → TP/SL 20/20  
-**Session:** Tokyo session only (00:00-09:00 UTC) for JPY pairs
+**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY  
+**Logic:** Price action trigger + RSI confirmation + DI trend filter + Entry distance filter + Proper trailing stop  
+**Session:** All sessions (filter disabled)
 
 ---
 
 ## Strategy Verification
 
-**All parameters verified correct (April 15, 2026):**
-- ✅ TP/SL = 20/20 (1:1 RR, 59% WR confirmed)
-- ✅ ADX thresholds = 40/25 (regime detection)
-- ✅ RSI thresholds = 30/70 (entry signals)
+**All parameters verified correct (April 17, 2026):**
+- ✅ TP/SL = 20/20 (1:1 RR)
+- ✅ RSI confirmation = 40/60 (not 30/70)
+- ✅ Entry distance limit = 30 pips
+- ✅ Trailing activation = +15 pips
+- ✅ Trailing SL level = +5 pips
+- ✅ Session filter = DISABLED
 - ✅ Pairs = EUR/JPY, GBP/JPY, AUD/JPY
-- ✅ Volume Profile enabled (+2860 pips proven)
-- ✅ Session Filter enabled (Tokyo session only, +40 pips proven)
-
-**See STRATEGY_VERIFICATION.md for full details.**
 
 ---
 
-## v4.1 Key Changes (April 15, 2026)
+## v5.3 Key Changes (April 17, 2026)
 
-### Session Filter Implementation
-- **Tokyo session only** for JPY pairs (00:00-09:00 UTC)
-- **Backtest proven:** +40 pips, 52.3% WR (vs -40 pips, 49.1% WR without filter)
-- **London-NY overlap avoided:** -80 pips, 41.7% WR (unprofitable for JPY pairs)
-- **Session overlap handling:** Tokyo takes precedence during Tokyo-London overlap (07:00-09:00)
+### Proper Trailing Stop Implementation
 
-### Session Schedule (UTC)
-| Session | Hours | Active Pairs |
-|---------|-------|--------------|
-| TOKYO | 00:00-09:00 | EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY |
-| LONDON | 07:00-16:00 | EUR/USD, GBP/USD |
-| NEW_YORK | 13:00-21:00 | EUR/USD, GBP/USD, USD/CAD |
-| CLOSED | 21:00-00:00 | None |
+**Previous behavior (v5.1):**
+- At +15 pips: CLOSE position immediately
+- Trades never reached TP at +20 pips
+- Result: +15 pips max
 
-### Backtest Results (90 days)
-| Filter | Trades | Win Rate | Total P/L |
-|--------|--------|----------|-----------|
-| No Filter | 112 | 49.1% | -40 pips |
-| **Tokyo Session Only** | **44** | **52.3%** | **+40 pips** ✅ |
-| London-NY Overlap | 24 | 41.7% | -80 pips ❌ |
+**New behavior (v5.3):**
+- At +15 pips: ACTIVATE trailing, move SL to +5 pips
+- If price reaches +20 pips: TP HIT (+20 pips)
+- If price reverses to +5 pips: TRAILING SL HIT (+5 pips)
+- If price never reaches +15 pips: SL HIT (-20 pips)
+
+### Expected Outcomes
+
+| Scenario | v5.1 Result | v5.3 Result | Improvement |
+|----------|-------------|-------------|-------------|
+| Price reaches +20 pips | +15 pips | +20 pips | +5 pips |
+| Price reaches +15, reverses to +5 | +15 pips | +5 pips | -10 pips |
+| Price never reaches +15 | -20 pips | -20 pips | Same |
 
 ---
 
-## v4.0 Key Changes (April 14, 2026)
+## v5.1 Key Changes (April 16, 2026)
 
-### LEVEL HUNTER Strategy
-- **REMOVED H4 trend filter** for EUR/JPY, GBP/JPY, AUD/JPY
-- Enter at support = LONG, at resistance = SHORT
-- Backtest shows 5x more pips than original strategy
-- USD/CHF keeps original trend-based logic
+### Entry Distance Filter
 
-### Backtest Results (Jan 2025 - Mar 2026)
-| Strategy | Trades | Win% | Pips |
-|----------|--------|------|------|
-| Original | 934 | 42.6% | +6,580 |
-| Level Hunter | 5,512 | 41.3% | +35,960 |
+**Problem:** Swing points become stale in strong trends, causing entries 50-70 pips from swing point.
+
+**Solution:** Skip trades if entry distance > 30 pips from swing point.
+
+**Evidence:**
+- Entries <= 30 pips: 75-85% WR
+- Entries > 50 pips: 73% WR
+
+---
+
+## v5.0 Key Changes (April 16, 2026)
+
+### Hybrid Approach
+
+**Problem:** RSI extremes (30/70) produced ZERO trades in 90 days.
+
+**Solution:** Use price action as trigger, RSI as confirmation.
+
+**Signal Logic:**
+- LONG: Price breaks swing high + RSI > 40 + DI+ > DI-
+- SHORT: Price breaks swing low + RSI < 60 + DI- > DI+
+
+**Backtest Results:**
+| Approach | Trades | Win Rate | P/L |
+|----------|--------|----------|-----|
+| RSI 30/70 | 0 | N/A | N/A |
+| Hybrid | 162 | 76.5% | +1720 pips |
 
 ---
 
@@ -75,144 +92,97 @@
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| **Railway** | Deployed | v4.1 Session Filter |
+| **Railway** | Deployed | v5.3 Proper Trailing Stop |
 | **FXCM Connection** | Working | Auto-reconnect enabled |
-| **Session Filter** | Active | Tokyo session only (00:00-09:00 UTC) |
-| **Level Hunter** | Active | EUR/JPY, GBP/JPY, AUD/JPY |
+| **Hybrid Approach** | Active | Price action + RSI confirmation |
+| **Entry Distance Filter** | Active | Skip > 30 pips |
+| **Proper Trailing Stop** | Active | At +15 pips, move SL to +5 pips |
 | **Position Size** | 100K units | Working |
 | **Max Positions** | 3 limit | Working |
-| **Spread Protection** | Active | Skip >15 pips |
 
 ---
 
-## Current Live Status (12:00 UTC)
+## Current Live Status (03:40 UTC)
 
 ### Open Positions
 
 | Pair | Direction | Entry | TP | SL | Current P/L |
 |------|-----------|-------|----|----|-------------|
-| USD/CHF | SHORT | 0.78077 | 0.77877 | 0.78277 | -7.0 pips |
-
-**Note:** USD/CHF is an OLD position from before the pair was removed. Let SL/TP handle it.
-
-### Signal Status
-
-| Pair | ADX | RSI | Regime | Status |
-|------|-----|-----|--------|--------|
-| EUR/JPY | 23.3 | 47.7 | RANGE | Waiting for RSI extreme |
-| GBP/JPY | 33.9 | 45.7 | TRANSITION | Waiting for regime clarity |
-| AUD/JPY | 9.0 | 48.8 | RANGE | Waiting for RSI extreme |
-
-**Why no signals:** RSI values are neutral (40-60 range). Need RSI < 30 or > 70 for entry.
+| None | - | - | - | - | - |
 
 ### Balance
-- **Current:** $48,157
-- **Equity:** $48,077
-- **P/L:** -$1,843 from starting $50,000
+- **Current:** $47,576.85
+- **Equity:** $47,576.85
+- **P/L:** -$2,423.15 from starting $50,000
 
 ---
 
-## Recent Trade Activity
+## Trade History (April 16-17, 2026)
 
-1. **AUD/JPY LONG opened** (06:37 UTC)
-   - Entry: 112.86500
-   - TP: 113.16500 (+30 pips)
-   - SL: 112.76500 (-10 pips)
-   - Current: -1.8 pips
+| Trade | Pair | Direction | Entry | Exit | P/L | Notes |
+|-------|------|-----------|-------|------|-----|-------|
+| 1 | AUD/JPY | LONG | 114.001 | - | +17.7 pips | Trailing @ +15 (v5.1) |
+| 2 | AUD/JPY | LONG | 114.001 | - | -20 pips | SL hit |
+| 3 | AUD/JPY | LONG | 114.001 | - | +16.1 pips | Trailing @ +15 (v5.1) |
 
----
-
-## Backtest Summary (Compounding Test)
-
-### Compounding Logic
-- WIN streak: lot × 1.5 (max 150K)
-- LOSS streak: lot ÷ 1.5 (min 50K)
-- Fixed SL: 10 pips
-
-### Results (Fixed SL)
-| Approach | Return | Win Rate | Max DD |
-|----------|--------|----------|--------|
-| Baseline | +73.4% | 41.3% | 19.3% |
-| **Compounding** | **+82.5%** | 41.3% | 19.9% |
-
-**Winner:** Compounding by +9.1%
+**Note:** Trades 1 and 3 were closed at +15 pips (v5.1 behavior). With v5.3, they could have reached +20 pips TP.
 
 ---
 
-## Strategy Pipeline (v4.1 - Session Filter)
+## Strategy Pipeline (v5.3)
 
 ```
 1. CHECK CONNECTION
    └── Validate FXCM session is active
    └── Auto-reconnect if needed
 
-2. SESSION FILTER (NEW in v4.1)
-   ├── Get current UTC time
-   ├── Determine active session (TOKYO/LONDON/NEW_YORK/CLOSED)
-   ├── Check if pair allowed in current session
-   └── Skip if wrong session (e.g., JPY pair outside Tokyo)
+2. HYBRID SIGNAL GENERATION
+   ├── Calculate swing points (high/low)
+   ├── Check DI trend filter (+DI vs -DI)
+   ├── Check price action trigger (break swing high/low)
+   ├── Check RSI confirmation (40/60)
+   └── Check entry distance (< 30 pips)
 
 3. SPREAD CHECK
    ├── Spread > 15 pips → SKIP ORDER
    └── Spread ≤ 15 pips → CONTINUE
 
-4. FIND LEVELS (Fibonacci + Swing)
-   ├── Support levels (swing lows + Fib)
-   └── Resistance levels (swing highs + Fib)
-   └── Max distance: 25 pips
+4. EXECUTE TRADE
+   ├── LONG: Price > swing high + RSI > 40 + DI+ > DI-
+   └── SHORT: Price < swing low + RSI < 60 + DI- > DI+
 
-5. EXECUTE TRADE (Level Hunter - EUR/JPY, GBP/JPY, AUD/JPY)
-   ├── At SUPPORT → LONG (no trend filter)
-   └── At RESISTANCE → SHORT (no trend filter)
-
-6. RISK MANAGEMENT
+5. RISK MANAGEMENT
    ├── TP: +20 pips
    ├── SL: -20 pips
-   └── Trailing: Full close at +15 pips
+   └── Trailing: At +15 pips, move SL to +5 pips
 ```
 
 ---
 
-## Live Trading Parameters (v4.1)
+## Live Trading Parameters (v5.3)
 
 ```python
-# Session Filter (v4.1)
-SESSION_FILTER_ENABLED = True
-TOKYO_SESSION_START = 0    # 00:00 UTC
-TOKYO_SESSION_END = 9      # 09:00 UTC
-LONDON_SESSION_START = 7  # 07:00 UTC
-LONDON_SESSION_END = 16   # 16:00 UTC
-NY_SESSION_START = 13     # 13:00 UTC
-NY_SESSION_END = 21       # 21:00 UTC
+# Hybrid Approach (v5.0)
+RSI_LONG_CONFIRM = 40      # RSI > 40 for LONG confirmation
+RSI_SHORT_CONFIRM = 60     # RSI < 60 for SHORT confirmation
+SWING_LOOKBACK = 3         # Bars to look for swing points
 
-# Pair-Session Mapping
-PAIR_SESSION_MAP = {
-    'EUR/JPY': ['TOKYO'],
-    'GBP/JPY': ['TOKYO'],
-    'AUD/JPY': ['TOKYO'],
-    'USD/JPY': ['TOKYO'],
-    'EUR/USD': ['LONDON', 'NEW_YORK'],
-    'GBP/USD': ['LONDON', 'NEW_YORK'],
-    'USD/CAD': ['NEW_YORK'],
-}
+# Entry Distance Filter (v5.1)
+MAX_ENTRY_DISTANCE_PIPS = 30  # Maximum distance from swing point
 
-# Risk Management (v4.0)
-LEVEL_DISTANCE_PIPS = 25    # Max distance to level
-TP_PIPS = 20                # Take profit
-SL_PIPS = 20                # Stop loss
-TRAIL_ACTIVATE_PIPS = 15    # Trailing trigger (full close)
-MAX_SPREAD_TO_TRADE = 15    # Skip if spread > 15 pips
-POSITION_SIZE = 100000      # 100K units per trade
-MAX_OPEN_POSITIONS = 3     # Global position limit
+# Trailing Stop (v5.3)
+TRAIL_ACTIVATE_PIPS = 15   # Activate trailing at +15 pips
+TRAIL_STOP_PIPS = 5        # Move SL to +5 pips when trailing
+
+# Risk Management
+TP_PIPS = 20               # Take profit
+SL_PIPS = 20               # Stop loss
+POSITION_SIZE = 100000     # 100K units
+MAX_OPEN_POSITIONS = 3     # Max 3 positions
+
+# Session Filter (DISABLED in v5.0)
+SESSION_FILTER_ENABLED = False  # Trade all sessions
 ```
-
----
-
-## Code Location
-
-- **Production:** `/deploy_live/live_trading_production.py`
-- **Local:** `/live_trading_production.py`
-- **Railway:** Railway project "forex-paper-trading"
 
 ---
 
@@ -220,19 +190,19 @@ MAX_OPEN_POSITIONS = 3     # Global position limit
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
-| **4.1** | **Apr 15, 2026** | **Session Filter - Tokyo Session Only** |
-| | | - Session filter enabled (00:00-09:00 UTC for JPY pairs) |
-| | | - Backtest: +40 pips, 52.3% WR (vs -40 pips, 49.1% WR) |
-| | | - Avoids London-NY overlap (-80 pips, 41.7% WR) |
-| | | - Unit tests created (test_session_filter.py) |
-| **4.0** | Apr 15, 2026 | Optimized Multi-Timeframe - A/B Tested |
-| | | - TP/SL = 20/20 (1:1 RR, 59% WR) |
-| | | - H1 RSI for entry timing (+160 pips) |
-| | | - TREND Mode signals (+940 pips) |
-| | | - Volume Profile levels (+2860 pips) |
-| | | - Removed USD/CHF (low volatility) |
-| 3.5.2 | Apr 11, 2026 | Spread protection, SL validation fix |
-| 3.5.1 | Apr 11, 2026 | Auto-reconnect, login retry |
+| **5.3** | **Apr 17, 2026** | **Proper Trailing Stop** |
+| | | - At +15 pips: move SL to +5 pips (don't close) |
+| | | - Allows trades to reach TP at +20 pips |
+| **5.1** | Apr 16, 2026 | Entry Distance Filter |
+| | | - Skip trades if entry > 30 pips from swing point |
+| **5.0** | Apr 16, 2026 | Hybrid Approach |
+| | | - Price action as trigger |
+| | | - RSI as confirmation (40/60) |
+| | | - DI as trend filter |
+| **4.1** | Apr 15, 2026 | Session Filter - Tokyo Session Only |
+| **4.0** | Apr 14, 2026 | Level Hunter - remove trend filter |
+| 3.5.2 | Apr 11, 2026 | Spread protection, SL fix |
+| 3.5.1 | Apr 11, 2026 | Auto-reconnect, retry |
 | 3.5.0 | Apr 10, 2026 | ADX 40/25, 100K size |
 | 3.4 | Apr 10, 2026 | Bar Close + Trailing Stop |
 | 3.3 | Apr 10, 2026 | Removed SMA pullback |
@@ -242,44 +212,21 @@ MAX_OPEN_POSITIONS = 3     # Global position limit
 
 ---
 
-## Pending Tasks
-
-1. [x] Verify TP/SL = 20/20 (CONFIRMED)
-2. [x] Verify strategy logic (NO BUGS FOUND)
-3. [x] Document parameters correctly (DONE - see STRATEGY_VERIFICATION.md)
-4. [x] Implement session filter (DONE - v4.1)
-5. [x] Create unit tests for session filter (DONE - test_session_filter.py)
-6. [ ] Monitor for signals during Tokyo session (00:00-09:00 UTC)
-7. [ ] Track performance improvement (expected: +40 pips, 52.3% WR)
-
----
-
-## Notes
-
-- The system uses FXCM Demo account
-- Data source: FXCM historical data (16+ years available)
-- TP/SL = 20/20 (1:1 risk/reward, 59% win rate)
-- Multi-timeframe: H4 for regime/levels, H1 for RSI/entry
-- Volume Profile levels enabled (proven +2860 pips)
-- **Session filter enabled (v4.1): Tokyo session only for JPY pairs**
-- Auto-reconnect handles FXCM connection issues
-- All parameters verified correct (see STRATEGY_VERIFICATION.md)
-- Unit tests created for session filter (see test_session_filter.py)
-
 ## Key Learnings
 
-### A/B Testing Results
-1. **Volume Profile is powerful** - Best single feature (+2860 pips)
-2. **Multi-timeframe helps** - H1 RSI solves 4-hour delay (+160 pips)
-3. **TREND mode is valuable** - Captures trend-following (+940 pips)
-4. **Filters can conflict** - Combining all features = 0 trades
-5. **TP/SL matters** - 20/20 gives 59% WR vs 30/10 gives 41% WR
-6. **Session timing matters** - Tokyo session +40 pips vs no filter -40 pips
+### v5.3: Trailing Stop Discovery
+1. **Closing at +15 is not trailing** - It's just an early exit
+2. **Proper trailing moves SL up** - Doesn't close position
+3. **Allows TP hits** - Trades can reach +20 pips
 
-### Why This Strategy Works
-- **Regime detection** - ADX identifies market state
-- **Level-based entries** - Support/resistance are self-fulfilling
-- **Multi-timeframe** - H4 for context, H1 for timing
-- **Volume confirmation** - High volume nodes = strong levels
-- **Balanced risk/reward** - 1:1 RR with 59% WR = consistent profits
-- **Session optimization** - Trading JPY pairs during Tokyo session improves win rate
+### v5.1: Entry Distance Discovery
+1. **Swing points become stale** - In strong trends, no new swing points confirmed
+2. **Entry distance matters** - Entries <= 30 pips have 75-85% WR
+3. **Filter late entries** - Skip trades > 30 pips from swing point
+
+### v5.0: RSI Lagging Discovery
+1. **RSI is lagging by design** - Derived from price, smoothed, time-averaged
+2. **RSI extremes are too rare** - 30/70 thresholds produced ZERO trades
+3. **RSI mid-range is better** - 40-60 has higher win rate
+4. **Price action is immediate** - No lag, direct market reading
+5. **Confirmation > Trigger** - RSI works better as confirmation
