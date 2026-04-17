@@ -1,6 +1,23 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.3 (For Railway)
+LIVE TRADING - Hybrid Approach v5.4 (For Railway)
+
+Strategy v5.4 Changes (April 17, 2026):
+RSI EXTREME FILTER - Skip trades when RSI is too extreme
+
+Based on backtest analysis:
+- RSI 50-60: 96.2% WR (best)
+- RSI 70-100: 67.3% WR (worst for LONG)
+- RSI 0-30: 60.0% WR (worst for SHORT)
+
+New logic:
+- Skip LONG if RSI > 70 (overbought reversal risk)
+- Skip SHORT if RSI < 30 (oversold reversal risk)
+
+EUR/JPY Trade Loss (April 17, 2026):
+- Entry: RSI = 80.9 (extreme overbought)
+- Result: SL hit (-20 pips)
+- Lesson: RSI > 70 is reversal signal, not continuation
 
 Strategy v5.3 Changes (April 17, 2026):
 PROPER TRAILING STOP - At +15 pips, move SL to +5 pips (don't close)
@@ -33,11 +50,13 @@ HYBRID APPROACH:
 - Trigger: Price breaks swing high/low
 - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
 - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
+- Extreme filter (v5.4): RSI < 70 (LONG) or RSI > 30 (SHORT)
 
 Key Insight:
 - RSI extremes (30/70) are too rare and lagging
-- RSI mid-range (40-60) with price action is more reliable
+- RSI mid-range (40-60) has higher win rate
 - Price action as trigger = better timing, less lag
+- RSI extremes (>70/<30) are reversal signals, not continuation
 
 Session Filter: DISABLED - Trade all sessions with better signal quality
 
@@ -158,13 +177,22 @@ PAIR_SESSION_MAP = {
     'USD/CAD': ['NEW_YORK'],   # USD/CAD: NY session only
 }
 
-# ENTRY DISTANCE FILTER (v5.1/v5.3)
+# ENTRY DISTANCE FILTER (v5.1/v5.4)
 # Prevents late entries when price is too far from swing point
 # Based on backtest analysis (April 16, 2026):
 # - Entries <= 30 pips: 75-85% WR
 # - Entries > 50 pips: 73% WR
 # - Median entry distance: 31.2 pips
 MAX_ENTRY_DISTANCE_PIPS = 30  # Maximum distance from swing point to enter
+
+# RSI EXTREME FILTER (v5.4)
+# Skip trades when RSI is too extreme (reversal risk)
+# Based on backtest analysis (April 17, 2026):
+# - RSI 50-60: 96.2% WR (best for LONG)
+# - RSI 70-100: 67.3% WR (worst for LONG - overbought reversal)
+# - RSI 0-30: 60.0% WR (worst for SHORT - oversold reversal)
+RSI_OVERBOUGHT_LIMIT = 70  # Skip LONG if RSI > 70
+RSI_OVERSOLD_LIMIT = 30   # Skip SHORT if RSI < 30
 
 # PULLBACK FILTER PARAMETERS (v3.6)
 # Entry at original level, but only if pullback happened in past 20 bars
@@ -841,7 +869,7 @@ class RSILiveTrader:
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type)
         """
-        logger.info(f"{instrument}: [HYBRID v5.3] get_adaptive_signal called")
+        logger.info(f"{instrument}: [HYBRID v5.4] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
@@ -932,21 +960,25 @@ class RSILiveTrader:
         level_type = None
         
         # HYBRID APPROACH: Price action trigger + RSI confirmation + DI trend filter
-        # v5.1/v5.3: Added entry distance filter to prevent late entries
+        # v5.1/v5.3/v5.4: Added entry distance filter to prevent late entries
+        # v5.4: Added RSI extreme filter to prevent reversal trades
         
         # LONG SIGNAL:
         # 1. Trend filter: DI+ > DI- (uptrend)
         # 2. Price trigger: Price breaks above swing high
-        # 3. Entry distance: Price within 30 pips of swing high (v5.1/v5.3)
+        # 3. Entry distance: Price within 30 pips of swing high (v5.1/v5.3/v5.4)
         # 4. RSI confirmation: RSI > 40 (momentum confirmed)
+        # 5. RSI extreme filter: RSI < 70 (not overbought) - v5.4
         if plus_di > minus_di:  # Trend filter
             if current_price > swing_high:  # Price trigger
-                # Calculate entry distance (v5.1/v5.3)
+                # Calculate entry distance (v5.1/v5.3/v5.4)
                 entry_distance = (current_price - swing_high) / pip_mult
                 
-                # Check entry distance filter (v5.1/v5.3)
+                # Check entry distance filter (v5.1/v5.3/v5.4)
                 if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
                     logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
+                elif rsi_value > RSI_OVERBOUGHT_LIMIT:  # v5.4: RSI extreme filter
+                    logger.info(f"{instrument}: [SKIP] RSI overbought ({rsi_value:.1f} > {RSI_OVERBOUGHT_LIMIT}) - reversal risk")
                 elif rsi_value > 40:  # RSI confirmation
                     signal = 'LONG'
                     entry_level = swing_high
@@ -960,16 +992,19 @@ class RSILiveTrader:
         # SHORT SIGNAL:
         # 1. Trend filter: DI- > DI+ (downtrend)
         # 2. Price trigger: Price breaks below swing low
-        # 3. Entry distance: Price within 30 pips of swing low (v5.1/v5.3)
+        # 3. Entry distance: Price within 30 pips of swing low (v5.1/v5.3/v5.4)
         # 4. RSI confirmation: RSI < 60 (momentum confirmed)
+        # 5. RSI extreme filter: RSI > 30 (not oversold) - v5.4
         elif minus_di > plus_di:  # Trend filter
             if current_price < swing_low:  # Price trigger
-                # Calculate entry distance (v5.1/v5.3)
+                # Calculate entry distance (v5.1/v5.3/v5.4)
                 entry_distance = (swing_low - current_price) / pip_mult
                 
-                # Check entry distance filter (v5.1/v5.3)
+                # Check entry distance filter (v5.1/v5.3/v5.4)
                 if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
                     logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
+                elif rsi_value < RSI_OVERSOLD_LIMIT:  # v5.4: RSI extreme filter
+                    logger.info(f"{instrument}: [SKIP] RSI oversold ({rsi_value:.1f} < {RSI_OVERSOLD_LIMIT}) - reversal risk")
                 elif rsi_value < 60:  # RSI confirmation
                     signal = 'SHORT'
                     entry_level = swing_low
