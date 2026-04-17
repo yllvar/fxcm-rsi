@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.3 (For Railway)
+LIVE TRADING - Hybrid Approach v5.4 (For Railway)
+
+Strategy v5.4 Changes (April 18, 2026):
+ATR-BASED STOP LOSS with trailing stop
+
+Based on backtest results (90 days, 3 pairs):
+- Fixed 20/20: 608 trades, 64.0% WR, 2,050 pips, PF 1.47
+- ATR 1.5x SL H1 + Trail: 586 trades, 73.5% WR, 2,274 pips, PF 1.46
+- ATR 1.5x SL H1 Min25 + Trail: 581 trades, 75.0% WR, 2,442 pips, PF 1.50 ✅ BEST
+
+Key changes:
+- SL = max(ATR_H1 * 1.5, 25 pips) instead of fixed 20 pips
+- Minimum SL of 25 pips prevents ultra-tight stops in low volatility
+- Trailing stop: activate at +15 pips, move SL to +5 pips (unchanged from v5.3)
+- TP remains fixed at 20 pips
 
 Strategy v5.3 Changes (April 17, 2026):
 PROPER TRAILING STOP - At +15 pips, move SL to +5 pips (don't close)
@@ -11,23 +25,13 @@ New behavior (v5.3): At +15 pips, activate trailing SL at +5 pips
 Expected outcomes:
 - Best case: +20 pips (TP)
 - Worst case (after trailing): +5 pips
-- Worst case (before trailing): -20 pips
+- Worst case (before trailing): varies by ATR (avg ~34 pips)
 
 Strategy v5.1 Changes (April 16, 2026):
 ENTRY DISTANCE FILTER - Prevents late entries when price is > 30 pips from swing point
 
-Based on backtest analysis:
-- Entries <= 30 pips: 75-85% WR
-- Entries > 50 pips: 73% WR
-- Median entry distance: 31.2 pips
-
 Strategy v5.0 Changes (April 16, 2026):
 HYBRID APPROACH - Price action + RSI confirmation + DI trend filter
-
-Based on backtest results (90 days):
-- Hybrid approach: 162 trades, 76.5% WR, +1720 pips ✅ BEST
-- Professional approach: 160 trades, 76.2% WR, +1680 pips
-- Current approach (RSI 30/70): 0 trades ❌ WORST
 
 HYBRID APPROACH:
 - Trigger: Price breaks swing high/low
@@ -118,8 +122,11 @@ RSI_PERIOD = 14
 RSI_OVERSOLD = 30  # For range/calm mode
 RSI_OVERBOUGHT = 70
 SMA_PERIOD = 20
-TP_PIPS = 20  # Changed from 30 to 20 (1:1 RR for 59% WR)
-SL_PIPS = 20  # Changed from 10 to 20 (wider SL, fewer hits)
+TP_PIPS = 20  # Fixed TP target
+SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
+MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
+ATR_PERIOD = 14  # ATR calculation period
+ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
 TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -216,6 +223,9 @@ class RSILiveTrader:
         self.trailing_activated = {}  # {instrument: True/False}
         self.trailing_sl_level = {}   # {instrument: price_level}
         
+        # v5.4: ATR-based SL tracking per position
+        self.position_sl_pips = {}  # {instrument: sl_pips_value}
+        
         # Economic Data Integration
         self.economic_alert_system = None
         self.rate_analysis = None
@@ -237,19 +247,16 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info("OPTIMIZED MULTI-TIMEFRAME STRATEGY v4.1")
+        logger.info("HYBRID APPROACH v5.4 - ATR-BASED SL")
         logger.info("="*60)
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
         logger.info(f"Pairs: {PAIRS}")
-        logger.info(f"Strategy: H4+H1 Multi-timeframe (A/B tested)")
-        logger.info(f"  - TREND mode (ADX > {ADX_STRONG_TREND}): Buy dips/sell rallies")
-        logger.info(f"  - RANGE mode (ADX < {ADX_RANGE}): RSI reversal")
-        logger.info(f"  - Volume Profile levels enabled")
-        logger.info(f"RSI Period: {RSI_PERIOD}")
-        logger.info(f"RSI Levels: {RSI_OVERSOLD}/{RSI_OVERBOUGHT}")
-        logger.info(f"Position Sizing: {COMPOUND_PCT}% Kelly")
-        logger.info(f"TP: {TP_PIPS} pips, SL: {SL_PIPS} pips")
+        logger.info(f"Strategy: Hybrid (Price + RSI + DI)")
+        logger.info(f"  - ATR-based SL: {ATR_SL_MULTIPLIER}x ATR (min {MIN_SL_PIPS} pips)")
+        logger.info(f"  - Fixed TP: {TP_PIPS} pips")
+        logger.info(f"  - Trailing: activate +{TRAIL_ACTIVATE_PIPS}, stop +{TRAIL_STOP_PIPS}")
+        logger.info(f"  - Entry distance filter: {MAX_ENTRY_DISTANCE_PIPS} pips")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
         logger.info("="*60)
     
@@ -828,38 +835,53 @@ class RSILiveTrader:
     
     def get_adaptive_signal(self, instrument):
         """
-        Get signal based on HYBRID APPROACH (v5.0)
+        Get signal based on HYBRID APPROACH (v5.4)
         
         Based on backtest results (90 days):
         - Hybrid approach: 162 trades, 76.5% WR, +1720 pips
-        - Current approach: 0 trades (RSI 30/70 too rare)
+        - Current approach (RSI 30/70): 0 trades (RSI 30/70 too rare)
         
         HYBRID APPROACH:
         - Trigger: Price breaks swing high/low
         - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
         - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
         
-        Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type)
+        v5.4: Returns ATR value for dynamic SL calculation
+        
+        Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
         """
-        logger.info(f"{instrument}: [HYBRID v5.3] get_adaptive_signal called")
+        logger.info(f"{instrument}: [HYBRID v5.4] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
         # Get H4 data for swing points and trend
         df_h4 = self.get_historical_data(instrument, 'H4', days=10)
         if df_h4 is None or len(df_h4) < 30:
-            return None, None, 'UNKNOWN', 0, None, None
+            return None, None, 'UNKNOWN', 0, None, None, 0
         
         df_h4 = self.calculate_rsi(df_h4, RSI_PERIOD)
         df_h4 = self.calculate_adx(df_h4, 14)
         df_h4 = self.calculate_swing_points(df_h4, lookback=3)
         
-        # Get H1 data for RSI confirmation
+        # Get H1 data for RSI confirmation and ATR
         df_h1 = self.get_historical_data(instrument, 'H1', days=5)
         if df_h1 is None or len(df_h1) < 30:
-            return None, None, 'UNKNOWN', 0, None, None
+            return None, None, 'UNKNOWN', 0, None, None, 0
         
         df_h1 = self.calculate_rsi(df_h1, RSI_PERIOD)
+        df_h1 = self.calculate_atr(df_h1, ATR_PERIOD)
+        
+        # Get current H1 ATR for SL calculation (v5.4)
+        h1_atr = df_h1['ATR'].iloc[-1] if 'ATR' in df_h1.columns and not pd.isna(df_h1['ATR'].iloc[-1]) else 0
+        
+        # Calculate ATR-based SL distance
+        if h1_atr > 0:
+            atr_sl_pips = (h1_atr / pip_mult) * ATR_SL_MULTIPLIER
+            sl_pips = max(atr_sl_pips, MIN_SL_PIPS)
+            logger.info(f"{instrument}: [ATR SL] ATR_H1={h1_atr:.5f} ({h1_atr/pip_mult:.1f} pips), ATR SL={atr_sl_pips:.1f} pips, Final SL={sl_pips:.1f} pips (min={MIN_SL_PIPS})")
+        else:
+            sl_pips = MIN_SL_PIPS
+            logger.warning(f"{instrument}: [ATR SL] ATR unavailable, using minimum SL={MIN_SL_PIPS} pips")
         
         # Get current H4 bar (previous confirmed)
         h4_previous = df_h4.iloc[-2]
@@ -872,14 +894,14 @@ class RSILiveTrader:
         # Check if DI values are invalid
         if raw_plus_di is None or raw_minus_di is None or pd.isna(raw_plus_di) or pd.isna(raw_minus_di):
             logger.warning(f"{instrument}: [DI INVALID] DI values are NaN/None - skipping signal")
-            return None, None, 'INVALID_DI', adx_value, None, None
+            return None, None, 'INVALID_DI', adx_value, None, None, sl_pips
         
         plus_di = h4_previous['PLUS_DI'] if 'PLUS_DI' in h4_previous and not pd.isna(h4_previous['PLUS_DI']) else 0
         minus_di = h4_previous['MINUS_DI'] if 'MINUS_DI' in h4_previous and not pd.isna(h4_previous['MINUS_DI']) else 0
         
         if plus_di == 0 and minus_di == 0:
             logger.warning(f"{instrument}: [DI INVALID] Both DI values are 0 - skipping signal")
-            return None, None, 'INVALID_DI', adx_value, None, None
+            return None, None, 'INVALID_DI', adx_value, None, None, sl_pips
         
         logger.info(f"{instrument}: [DI] +DI={plus_di:.2f}, -DI={minus_di:.2f}")
         
@@ -892,12 +914,12 @@ class RSILiveTrader:
         rsi_value = h1_current['RSI']
         
         if pd.isna(rsi_value):
-            return None, None, 'UNKNOWN', adx_value, None, None
+            return None, None, 'UNKNOWN', adx_value, None, None, sl_pips
         
         # Get current price from offer
         offer = self.get_offer(instrument)
         if offer is None:
-            return None, rsi_value, 'UNKNOWN', adx_value, None, None
+            return None, rsi_value, 'UNKNOWN', adx_value, None, None, sl_pips
         
         current_price = float(offer.bid)
         
@@ -914,7 +936,7 @@ class RSILiveTrader:
         
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
-            return None, rsi_value, 'NO_SWING', adx_value, None, None
+            return None, rsi_value, 'NO_SWING', adx_value, None, None, sl_pips
         
         logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f}")
         logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f}")
@@ -981,9 +1003,9 @@ class RSILiveTrader:
                 logger.info(f"{instrument}: [HYBRID SKIP] SHORT - Price {current_price:.5f} not < swing low {swing_low:.5f}")
         
         if signal:
-            logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f}")
+            logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | SL={sl_pips:.1f} pips (ATR)")
         
-        return signal, rsi_value, regime, adx_value, entry_level, level_type
+        return signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips
     
     def _check_pullback(self, instrument, level, direction, current_price, pip_mult):
         """
@@ -1091,8 +1113,8 @@ class RSILiveTrader:
             logger.error(f"Error getting positions: {e}")
             return []
     
-    def place_order(self, instrument, direction):
-        """Place market order with TP/SL"""
+    def place_order(self, instrument, direction, sl_pips=None):
+        """Place market order with TP/SL (v5.4: ATR-based SL)"""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
@@ -1115,14 +1137,20 @@ class RSILiveTrader:
             
             pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
             
+            # v5.4: Use ATR-based SL (passed from signal) with minimum floor
+            if sl_pips is None:
+                sl_pips = MIN_SL_PIPS
+            
+            logger.info(f"  SL calculation: {sl_pips:.1f} pips (ATR-based, min={MIN_SL_PIPS})")
+            
             if direction == 'LONG':
                 entry_price = float(offer.ask)
-                sl_price = entry_price - (SL_PIPS * pip_mult)
+                sl_price = entry_price - (sl_pips * pip_mult)
                 tp_price = entry_price + (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.BUY
             else:
                 entry_price = float(offer.bid)
-                sl_price = entry_price + (SL_PIPS * pip_mult)
+                sl_price = entry_price + (sl_pips * pip_mult)
                 tp_price = entry_price - (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.SELL
             
@@ -1131,7 +1159,7 @@ class RSILiveTrader:
             logger.info(f"{'='*60}")
             logger.info(f"  Entry: {entry_price:.5f}")
             logger.info(f"  TP: {tp_price:.5f} ({TP_PIPS} pips)")
-            logger.info(f"  SL: {sl_price:.5f} ({SL_PIPS} pips)")
+            logger.info(f"  SL: {sl_price:.5f} ({sl_pips:.1f} pips - ATR-based)")
             logger.info(f"  Amount: {amount} units")
             
             request = self.fx.create_order_request(
@@ -1158,6 +1186,8 @@ class RSILiveTrader:
                     'entry_price': entry_price,
                     'tp_price': tp_price,
                     'sl_price': sl_price,
+                    'sl_pips': sl_pips,
+                    'tp_pips': TP_PIPS,
                     'amount': amount,
                     'order_id': response.order_id
                 }
@@ -1227,7 +1257,7 @@ class RSILiveTrader:
                 results.append({'instrument': instrument, 'status': 'has_position'})
                 continue
             
-            signal, rsi, regime, adx, entry_level, level_type = self.get_adaptive_signal(instrument)
+            signal, rsi, regime, adx, entry_level, level_type, sl_pips = self.get_adaptive_signal(instrument)
             
             rsi_str = f"{rsi:.2f}" if rsi is not None else "N/A"
             logger.info(f"{instrument}: ADX={adx:.1f} Regime={regime}, RSI={rsi_str}")
@@ -1267,10 +1297,11 @@ class RSILiveTrader:
             logger.info(f"Session: {current_session} (UTC {current_hour:02d}:00)")
             logger.info(f"{'='*60}")
             
-            order_id = self.place_order(instrument, signal)
+            order_id = self.place_order(instrument, signal, sl_pips=sl_pips)
             
             if order_id:
                 self.last_signal_time[instrument] = datetime.now()
+                self.position_sl_pips[instrument] = sl_pips
                 self.total_signals += 1
                 results.append({
                     'instrument': instrument,
@@ -1321,7 +1352,7 @@ class RSILiveTrader:
             logger.debug(f"Snapshot save error (non-critical): {e}")
     
     def manage_positions(self):
-        """Monitor TP/SL and close positions manually if needed"""
+        """Monitor TP/SL and close positions manually if needed (v5.4: ATR-based SL)"""
         try:
             trades = self.fx.get_table(ForexConnect.TRADES)
             if trades.size == 0:
@@ -1345,6 +1376,9 @@ class RSILiveTrader:
                 buy_sell = str(trade.buy_sell).upper() if hasattr(trade, 'buy_sell') else 'B'
                 direction = 1 if 'B' in buy_sell else -1
                 entry_rate = trade.open_rate
+                
+                # v5.4: Use position-specific SL (ATR-based) with MIN_SL_PIPS fallback
+                current_sl_pips = self.position_sl_pips.get(instrument, MIN_SL_PIPS)
                 
                 offer = None
                 for j in range(open_offers.size):
@@ -1374,25 +1408,27 @@ class RSILiveTrader:
                     'pnl_pips': round(pnl_pips, 2),
                     'pnl_dollars': round(pnl_dollars, 2),
                     'tp_pips': TP_PIPS,
-                    'sl_pips': SL_PIPS,
-                    'status': 'TP' if pnl_pips >= TP_PIPS else ('SL' if pnl_pips <= -SL_PIPS else 'OPEN')
+                    'sl_pips': current_sl_pips,
+                    'status': 'TP' if pnl_pips >= TP_PIPS else ('SL' if pnl_pips <= -current_sl_pips else 'OPEN')
                 }
                 
                 # Save position snapshot
                 self._save_position_snapshot(position_record)
                 
                 if pnl_pips >= TP_PIPS:
-                    # v5.3: TP HIT - close and reset trailing
+                    # TP HIT - close and reset trailing
                     logger.info(f"{instrument}: TP HIT +{pnl_pips:.1f} pips - CLOSING POSITION")
                     self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                     self.trailing_activated[instrument] = False
-                elif pnl_pips <= -SL_PIPS:
-                    # v5.3: SL HIT - close and reset trailing
-                    logger.info(f"{instrument}: SL HIT {pnl_pips:.1f} pips - CLOSING POSITION")
+                    self.position_sl_pips.pop(instrument, None)
+                elif pnl_pips <= -current_sl_pips:
+                    # SL HIT - close and reset trailing (v5.4: ATR-based SL)
+                    logger.info(f"{instrument}: SL HIT {pnl_pips:.1f} pips (SL={current_sl_pips:.1f} pips, ATR-based) - CLOSING POSITION")
                     self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                     self.trailing_activated[instrument] = False
+                    self.position_sl_pips.pop(instrument, None)
                 elif pnl_pips >= TRAIL_ACTIVATE_PIPS:
-                    # v5.3: PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
+                    # v5.3/v5.4: PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
                     if not self.trailing_activated.get(instrument):
                         # First time reaching +15 pips - ACTIVATE trailing
                         self.trailing_activated[instrument] = True
@@ -1407,11 +1443,12 @@ class RSILiveTrader:
                         logger.info(f"{instrument}: TRAILING SL HIT at +{TRAIL_STOP_PIPS} pips - CLOSING")
                         self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                         self.trailing_activated[instrument] = False
+                        self.position_sl_pips.pop(instrument, None)
                     else:
                         # Still in trailing zone, monitoring
                         logger.info(f"{instrument}: P/L = {pnl_pips:+.1f} pips (trailing active, SL at +{TRAIL_STOP_PIPS} pips)")
                 else:
-                    logger.info(f"{instrument}: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f})")
+                    logger.info(f"{instrument}: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f}, SL={current_sl_pips:.1f} pips)")
                     
         except Exception as e:
             logger.error(f"Error managing positions: {e}")

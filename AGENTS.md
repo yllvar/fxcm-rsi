@@ -116,25 +116,9 @@ This repository includes comprehensive documentation for working with market dat
 4. **Error Handling**: Common errors and solutions
 5. **Best Practices**: Connection management, data processing, and performance optimization
 
-### Current Live Strategy (v5.3 - Proper Trailing Stop)
 
-- **Version:** 5.3 (Proper Trailing Stop)
-- **File:** `live_trading_production.py`
-- **Strategy:** Price action trigger + RSI confirmation + DI trend filter + Entry distance filter + Proper trailing stop
 
-#### v5.3 Key Features (Proper Trailing Stop)
-
-| Feature | Impact | Status |
-|---------|--------|--------|
-| Price action trigger | Immediate, no lag | ✅ Active |
-| RSI confirmation (40/60) | 76.5% WR | ✅ Active |
-| DI trend filter | Trend alignment | ✅ Active |
-| Swing point detection | Structural levels | ✅ Active |
-| Entry distance filter | Skip late entries | ✅ Active |
-| Proper trailing stop | Allows TP hits | ✅ Active |
-| Session filter | REMOVED | ❌ Disabled |
-
-#### v5.3: Proper Trailing Stop Discovery
+#### v5.3: Proper Trailing Stop Discovery Discovery
 
 **Previous behavior (v5.1):**
 - At +15 pips: CLOSE position immediately
@@ -228,7 +212,9 @@ ADX_RANGE = 25
 
 # Risk Management
 TP_PIPS = 20
-SL_PIPS = 20
+MIN_SL_PIPS = 25  # ATR floor (was SL_PIPS = 20 fixed)
+ATR_PERIOD = 14
+ATR_SL_MULTIPLIER = 1.5  # SL = 1.5x ATR
 POSITION_SIZE = 100000
 MAX_OPEN_POSITIONS = 3
 ```
