@@ -132,7 +132,7 @@ TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
 TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
 COMPOUND_PCT = 10  # Kelly criterion for safe growth
-CHECK_INTERVAL = 300
+CHECK_INTERVAL = 10  # Reduced from 30s to 10s to catch price spikes faster
 
 # v3.5 strategy thresholds (April 10, 2026)
 # CHANGES FROM v3.4:
