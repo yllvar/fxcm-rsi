@@ -2,6 +2,126 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [5.4.2] - 2026-04-22 - CRITICAL: 10-Second Monitoring Fix
+
+### The Problem
+
+1. **GBP/JPY trade: +17 pips spike missed** - Price spiked above +15 pips threshold but dropped back within 30-second window
+2. **Trailing stop never activated** - Bot checked at 30s intervals, spike happened in between checks
+
+### Root Cause Analysis
+
+Trade details:
+- Entry: 214.955 (LONG)
+- Peak: +17 pips (215.125)
+- Bot logged: +5.2 pips → +8.9 pips (30s apart)
+- The +17 pips peak happened IN BETWEEN two 30-second checks
+
+### Solution
+
+**Changed:** `CHECK_INTERVAL` from **30s → 10s**
+
+**Impact:**
+- Gap risk reduced by **3x more**
+- 10-second checks = 6 checks per minute vs 2 checks per minute
+- Near-zero chance of missing +15 pips threshold
+
+### Tradeoff
+
+| Interval | Gap Risk | API Load |
+|----------|----------|----------|
+| 300s     | HIGHEST  | LOW      |
+| 30s      | HIGH     | LOW      |
+| 10s      | LOW      | MEDIUM   |
+| 5s       | LOWEST   | HIGH     |
+
+## [5.4.1] - 2026-04-20 - CRITICAL: 30-Second Monitoring Fix
+
+### The Problem
+
+1. **Trailing stop never triggered** - EUR/JPY peaked at +17.8 pips but bot never captured it
+2. **300-second (5-minute) check interval** - Price moved too fast to catch
+3. **Broker-level TP/SL NOT working** - Demo account limitation
+
+### Investigation
+
+**Test script created:** `test_broker_tp_sl.py`
+
+**Findings:**
+- Broker-level TP/SL DOES NOT work on FXCM Demo accounts
+- The API accepts RATE_STOP/RATE_LIMIT parameters but ignores them
+- All trades show "Stop Rate: NOT SET" and "Limit Rate: NOT SET"
+
+### Solution
+
+**Changed:** `CHECK_INTERVAL` from **300s → 30s**
+
+**Impact:**
+- Gap risk reduced by **10x**
+- Trailing stop now has 10x better chance of catching +15 pips threshold
+
+### Position Cleanup (April 20, 2026)
+
+After deploying, trades went against us:
+- EUR/JPY: peaked at +9.7, ended at -4.0 pips
+- AUD/JPY: peaked at +3.9, ended at -9.0 pips
+
+**Action:** Manually closed all positions via `close_all_positions.py`
+
+**Result:**
+- Total loss: -$59.46
+- New balance: $47,241.54
+- Open positions: 0
+
+### Additional Discovery
+
+**Stale data issue:** Railway cached old position state after manual close
+- **Solution:** Redeploy to refresh connection
+
+### Files Created
+
+| File | Purpose |
+|------|---------|
+| `test_broker_tp_sl.py` | Verify broker-level TP/SL on Demo |
+| `close_all_positions.py` | Emergency position closure |
+
+### Future (Not on Demo)
+
+| Option | Implementation | Notes |
+|--------|---------------|-------|
+| Live account | Test with real money | May support broker TP/SL |
+| OCO orders | Use One-Cancels-Other | Alternative order type |
+| 30s monitoring | Current solution | Python-level, works on Demo |
+
+## [5.4] - 2026-04-20 - ATR-Based Stop Loss (CONFIRMED BEST)
+
+### Design Justification
+
+**Problem:** Fixed 20-pip SL was placed too close to S/R levels (1.1 pips below H4 low)
+
+**Solution:** ATR-based SL + Fixed TP + Trailing Stop
+
+### Backtest Results (90 days)
+
+| Strategy | TP | SL | Trades | WR% | Pips | PF |
+|----------|-----|-----|--------|-----|------|-----|
+| Fixed 20/20 | 20 fixed | 20 fixed | 584 | 56.7% | 1560 | 1.31 |
+| ATR SL + Fixed TP | 20 fixed | ATR×1.5 | 555 | 67.7% | 1797 | 1.31 |
+| **ATR SL + ATR TP** | ATR×1.0 | ATR×1.5 | 554 | 65.3% | 1271 | 1.19 |
+| **ATR SL + Fixed TP + Trail (v5.4)** | 20 fixed | ATR×1.5 | 572 | **73.4%** | **2132** | **1.44** |
+
+### Key Findings
+
+- **ATR TP makes things WORSE:** -526 pips vs fixed TP
+- **Trailing stop is the key:** +335 pips improvement
+- **v5.4 is the best** - Do NOT use ATR TP
+
+### Changes from v5.3
+
+- SL = max(ATR_H1 × 1.5, 25 pips) - ATR-based stop loss
+- Fixed 20-pip TP - NOT changed
+- Trailing stop (+15/+5) - NOT changed
+
 ## [4.0] - 2026-04-15 - Optimized Multi-Timeframe Strategy (A/B Tested)
 
 ### A/B Testing Results
