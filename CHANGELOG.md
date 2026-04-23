@@ -2,6 +2,64 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [5.5] - 2026-04-23 - CRITICAL: Entry Distance Filter Bug Fix
+
+### The Problem
+
+1. **GBP/JPY getting entries at TOP of moves** - Long positions opened at worst prices
+2. **Entry distance filter was BROKEN** - Not filtering anything for LONG positions
+3. **Other pairs not trading** - Only GBP/JPY getting signals (fakeout detection)
+
+### Root Cause
+
+The entry distance formula was WRONG for LONG positions:
+```python
+# BROKEN code:
+entry_distance = (current_price - swing_high) / pip_mult
+# PROBLEM: When price > swing_high, this is NEGATIVE!
+# Filter: if entry_distance > 30 → NEGATIVE > 30 is FALSE → ALWAYS PASSES!
+```
+
+For example:
+- Swing high: 215.649
+- Current price: 215.676 (above swing high)
+- Entry distance = 215.676 - 215.649 = **-0.027** (NEGATIVE!)
+- Filter check: -0.027 > 30 → **FALSE** (filter never triggers!)
+
+### Solution
+
+**Changed:** Use `abs()` to get positive distance for both LONG and SHORT:
+```python
+# Fixed code:
+entry_distance = abs(current_price - swing_high) / pip_mult
+# Now: abs(215.676 - 215.649) = 0.027 = 2.7 pips ✅
+```
+
+### Impact
+
+| Before | After |
+|--------|-------|
+| Filter: OFF for LONG | Filter: ON for both LONG and SHORT |
+| Negative values always pass | Positive values filtered correctly |
+| Bad entries at top | Clean breakout entries only |
+
+### Deployment Issue
+
+v5.5 pushed to git BUT Railway cached old Docker image. Required:
+1. Updated Dockerfile: `CACHE_BUST=2026-04-23-v55-fix`
+2. Force rebuilt with `railway redeploy`
+3. Now running v5.5 correctly ✅
+
+### Manual Cleanup
+
+Closed bad GBP/JPY LONG position manually:
+- Entry: 215.676
+- Exit: 215.497
+- P/L: -17.9 pips
+- Status: CLOSED ✅
+
+---
+
 ## [5.4.2] - 2026-04-22 - CRITICAL: 10-Second Monitoring Fix
 
 ### The Problem

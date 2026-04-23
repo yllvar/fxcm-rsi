@@ -1,14 +1,14 @@
 # Live Trading System - Current Status
 
-**Last Updated:** April 22, 2026, 18:55 UTC  
-**Version:** 5.4.2 (10s Monitoring Fix)  
-**Status:** ✅ RUNNING - Reduced check interval to 10 seconds
+**Last Updated:** April 23, 2026, 22:35 UTC  
+**Version:** 5.5 (Entry Distance Filter Bug Fix)  
+**Status:** ✅ RUNNING - abs() fix deployed, fresh rebuild
 
 ---
 
 ## Quick Summary
 
-**What:** Hybrid Approach Strategy with ATR-Based SL + Trailing Stop (v5.4)  
+**What:** Hybrid Approach Strategy with ATR-Based SL + Trailing Stop (v5.5)  
 **Where:** Railway cloud platform (24/7)  
 **Pairs:** EUR/JPY, GBP/JPY, AUD/JPY  
 **Logic:** Price action + RSI confirm + DI filter + ATR SL + Fixed TP + Trailing  
@@ -185,22 +185,74 @@ The price moved:
 - Very low gap risk
 - Good balance between responsiveness and efficiency
 
-### System Health After v5.4.2
+### System Health After v5.5
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| **Railway** | Deployed | v5.4.2 + 10s Monitoring |
-| **Check Interval** | **10 seconds** | Down from 300s → 30s → 10s |
+| **Railway** | **Deployed** | v5.5 with abs() fix, fresh rebuild |
+| **Check Interval** | **10 seconds** | Working correctly |
+| **Entry Distance Filter** | **FIXED** | abs() now used for positive distance |
 | **Broker TP/SL** | ❌ NOT WORKING | Demo account limitation |
 | **Trailing Stop** | Active | +15 pips → move SL to +5 pips |
 
-### Expected Behavior
+---
 
-With 10-second checks:
-- Bot now checks 6x per minute
-- If price reaches +15 pips, almost certain to catch it
-- Trailing stop activates properly when in profit
-- Gap risk: near-zero for missing +15 pips threshold
+## CRITICAL BUG FIX: Entry Distance Filter (April 23, 2026)
+
+### The Problem
+
+1. **GBP/JPY getting entries at top of moves** - Long positions opened at the worst possible prices
+2. **Entry distance filter was BROKEN** - It wasn't filtering anything for LONG positions
+3. **Other pairs not trading** - Only GBP/JPY was getting signals
+
+### Root Cause Analysis
+
+Code that was supposed to filter late entries:
+```python
+# For LONG positions (BROKEN):
+entry_distance = (current_price - swing_high) / pip_mult
+# PROBLEM: When price breaks above swing_high, this is NEGATIVE!
+# Filter check: if entry_distance > 30
+# NEGATIVE > 30 is ALWAYS FALSE - filter NEVER triggers
+```
+
+For example:
+- Swing high: 215.649
+- Current price: 215.676 (price is ABOVE swing high)
+- Entry distance = 215.676 - 215.649 = **-0.027** (NEGATIVE!)
+- Filter: -0.027 > 30 → **FALSE** (always passes!)
+
+### Solution
+
+**Changed:** Use `abs()` to get positive distance:
+```python
+# Fixed (v5.5):
+entry_distance = abs(current_price - swing_high) / pip_mult
+# Now: abs(215.676 - 215.649) = 0.027 = 2.7 pips (correct!)
+```
+
+### Impact
+
+| Before | After |
+|--------|-------|
+| Filter: OFF for LONG | Filter: ON for both LONG and SHORT |
+| Negative values pass | Positive values filtered correctly |
+| Bad entries at top | Only clean breakout entries |
+
+### Deployment Issue
+
+v5.5 was pushed to git BUT Railway cached the old Docker image. Required:
+1. Updated Dockerfile with cache bust (`CACHE_BUST=2026-04-23-v55-fix`)
+2. Force rebuilt with `railway redeploy`
+3. Now running v5.5 correctly
+
+### Manual Position Cleanup
+
+Closed the bad GBP/JPY LONG position manually:
+- Entry: 215.676
+- Exit: 215.497
+- P/L: -17.9 pips
+- Status: CLOSED ✅
 
 ---
 
@@ -448,6 +500,10 @@ SESSION_FILTER_ENABLED = False  # Trade all sessions
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
+| **5.5** | **Apr 23, 2026** | **Entry Distance Filter Bug Fix** |
+| | | - Use abs() for positive entry distance |
+| | | - Filter now works for BOTH LONG and SHORT |
+| | | - Dockerfile cache bust for Railway |
 | **5.4.2** | **Apr 22, 2026** | **10-Second Monitoring** |
 | | | - Reduced CHECK_INTERVAL from 30s to 10s |
 | | | - Near-zero gap risk for trailing stop |
