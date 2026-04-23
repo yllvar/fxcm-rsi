@@ -3,15 +3,16 @@
 LIVE TRADING - Hybrid Approach v5.5 (For Railway)
 
 Strategy v5.5 Changes (April 23, 2026):
-ENTRY DISTANCE FILTER INCREASED
+ENTRY DISTANCE FILTER BUG FIX
 
-Problem identified (April 23, 2026):
-- GBP/JPY stuck 47 pips below swing high for 90+ minutes
-- Classic fakeout pattern at breakout level detected
-- Consecutive SL hits on GBP/JPY
+Bug identified (April 23, 2026):
+- Entry distance was using WRONG formula: (current_price - swing_high) for LONG
+- This gave NEGATIVE values which ALWAYS PASSED the filter (> 30)
+- Filter was completely non-functional for LONG positions
 
-Solution:
-- Increased MAX_ENTRY_DISTANCE_PIPS from 30 to 40 pips
+Fix:
+- Use abs() to get positive distance for both LONG and SHORT
+- Entry distance now correctly measures reentry distance after breakout
 
 Previous v5.4 Changes (April 18, 2026):
 ATR-BASED STOP LOSS with trailing stop
@@ -176,16 +177,14 @@ PAIR_SESSION_MAP = {
     'USD/CAD': ['NEW_YORK'],   # USD/CAD: NY session only
 }
 
-# ENTRY DISTANCE FILTER (v5.1/v5.3/v5.5)
+# ENTRY DISTANCE FILTER (v5.1/v5.3)
 # Prevents late entries when price is too far from swing point
 # Based on backtest analysis (April 16, 2026):
 # - Entries <= 30 pips: 75-85% WR
 # - Entries > 50 pips: 73% WR
 # - Median entry distance: 31.2 pips
-# UPDATED April 23, 2026: Increased to 40 pips due to GBP/JPY fakeout pattern
-# - Price stuck 47 pips below swing high for 90+ minutes
-# - Classic stop hunt detected at breakout level
-MAX_ENTRY_DISTANCE_PIPS = 40  # Maximum distance from swing point to enter
+# NOTE: Reverted to 30 pips on April 23 - 40 pips filter was wrong direction
+MAX_ENTRY_DISTANCE_PIPS = 30  # Maximum distance from swing point to enter
 
 # PULLBACK FILTER PARAMETERS (v3.6)
 # Entry at original level, but only if pullback happened in past 20 bars
@@ -978,7 +977,9 @@ class RSILiveTrader:
         if plus_di > minus_di:  # Trend filter
             if current_price > swing_high:  # Price trigger
                 # Calculate entry distance (v5.1/v5.3)
-                entry_distance = (current_price - swing_high) / pip_mult
+                # NOTE: Use abs() to get positive distance for both LONG and SHORT
+                # Bug fix April 23, 2026: Was (current_price - swing_high) which gave negative for LONG
+                entry_distance = abs(current_price - swing_high) / pip_mult
                 
                 # Check entry distance filter (v5.1/v5.3)
                 if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
@@ -1001,7 +1002,9 @@ class RSILiveTrader:
         elif minus_di > plus_di:  # Trend filter
             if current_price < swing_low:  # Price trigger
                 # Calculate entry distance (v5.1/v5.3)
-                entry_distance = (swing_low - current_price) / pip_mult
+                # NOTE: Use abs() to get positive distance for both LONG and SHORT
+                # Bug fix April 23, 2026: Was (swing_low - current_price) which gave negative for SHORT
+                entry_distance = abs(swing_low - current_price) / pip_mult
                 
                 # Check entry distance filter (v5.1/v5.3)
                 if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
