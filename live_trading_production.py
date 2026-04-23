@@ -260,7 +260,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info("HYBRID APPROACH v5.4 - ATR-BASED SL")
+        logger.info("HYBRID APPROACH v5.5 - ENTRY DISTANCE FILTER FIXED")
         logger.info("="*60)
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
@@ -269,8 +269,9 @@ class RSILiveTrader:
         logger.info(f"  - ATR-based SL: {ATR_SL_MULTIPLIER}x ATR (min {MIN_SL_PIPS} pips)")
         logger.info(f"  - Fixed TP: {TP_PIPS} pips")
         logger.info(f"  - Trailing: activate +{TRAIL_ACTIVATE_PIPS}, stop +{TRAIL_STOP_PIPS}")
-        logger.info(f"  - Entry distance filter: {MAX_ENTRY_DISTANCE_PIPS} pips")
+        logger.info(f"  - Entry distance filter: {MAX_ENTRY_DISTANCE_PIPS} pips (FIXED: abs() added)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
+        logger.info(f"VERSION: v5.5 - abs() fix deployed")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -863,7 +864,7 @@ class RSILiveTrader:
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
         """
-        logger.info(f"{instrument}: [HYBRID v5.4] get_adaptive_signal called")
+        logger.info(f"{instrument}: [HYBRID v5.5] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
