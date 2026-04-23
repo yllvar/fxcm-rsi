@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.4 (For Railway)
+LIVE TRADING - Hybrid Approach v5.5 (For Railway)
 
-Strategy v5.4 Changes (April 18, 2026):
+Strategy v5.5 Changes (April 23, 2026):
+ENTRY DISTANCE FILTER INCREASED
+
+Problem identified (April 23, 2026):
+- GBP/JPY stuck 47 pips below swing high for 90+ minutes
+- Classic fakeout pattern at breakout level detected
+- Consecutive SL hits on GBP/JPY
+
+Solution:
+- Increased MAX_ENTRY_DISTANCE_PIPS from 30 to 40 pips
+
+Previous v5.4 Changes (April 18, 2026):
 ATR-BASED STOP LOSS with trailing stop
 
 Based on backtest results (90 days, 3 pairs):
@@ -165,13 +176,16 @@ PAIR_SESSION_MAP = {
     'USD/CAD': ['NEW_YORK'],   # USD/CAD: NY session only
 }
 
-# ENTRY DISTANCE FILTER (v5.1/v5.3)
+# ENTRY DISTANCE FILTER (v5.1/v5.3/v5.5)
 # Prevents late entries when price is too far from swing point
 # Based on backtest analysis (April 16, 2026):
 # - Entries <= 30 pips: 75-85% WR
 # - Entries > 50 pips: 73% WR
 # - Median entry distance: 31.2 pips
-MAX_ENTRY_DISTANCE_PIPS = 30  # Maximum distance from swing point to enter
+# UPDATED April 23, 2026: Increased to 40 pips due to GBP/JPY fakeout pattern
+# - Price stuck 47 pips below swing high for 90+ minutes
+# - Classic stop hunt detected at breakout level
+MAX_ENTRY_DISTANCE_PIPS = 40  # Maximum distance from swing point to enter
 
 # PULLBACK FILTER PARAMETERS (v3.6)
 # Entry at original level, but only if pullback happened in past 20 bars
