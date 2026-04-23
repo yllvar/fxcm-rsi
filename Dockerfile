@@ -1,4 +1,4 @@
-ARG CACHE_BUST=2026-04-18-v54-fix1
+ARG CACHE_BUST=2026-04-23-v55-fix
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
