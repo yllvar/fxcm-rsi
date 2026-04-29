@@ -272,7 +272,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info("HYBRID APPROACH v5.8 - LIMIT ORDER AT SWING LEVEL")
+        logger.info("HYBRID APPROACH v5.9 - COUNTER-TREND FIX (one-directional bug)")
         logger.info("="*60)
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
@@ -286,7 +286,7 @@ class RSILiveTrader:
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v5.8 - LIMIT order at swing level (vs MARKET at current price)")
+        logger.info(f"VERSION: v5.9 - FIXED one-directional bug | LIMIT order at swing level")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -981,12 +981,16 @@ class RSILiveTrader:
         
         # HYBRID APPROACH: Price action trigger + RSI confirmation + DI trend filter
         # v5.1/v5.3: Added entry distance filter to prevent late entries
+        # v5.9: Fixed one-directional bug - added counter-trend signals at swing levels
         
         # LONG SIGNAL:
         # 1. Trend filter: DI+ > DI- (uptrend)
         # 2. Price trigger: Price breaks above swing high
         # 3. Entry distance: Price within 30 pips of swing high (v5.1/v5.3)
         # 4. RSI confirmation: RSI > 40 (momentum confirmed)
+        # COUNTER-TREND DISTANCE: How close to swing level to trigger counter-trend signal
+        COUNTER_TREND_DISTANCE_PIPS = 5.0  # 5 pips from swing level
+        
         if plus_di > minus_di:  # Trend filter
             if current_price > swing_high:  # Price trigger
                 # Calculate entry distance (v5.1/v5.3)
@@ -1009,6 +1013,14 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [HYBRID SKIP] LONG - RSI={rsi_value:.1f} not > 40")
             else:
                 logger.info(f"{instrument}: [HYBRID SKIP] LONG - Price {current_price:.5f} not > swing high {swing_high:.5f}")
+            
+            # ✅ v5.9 FIX: COUNTER-TREND SHORT SIGNAL (rejection at resistance)
+            distance_to_swing_high = abs(current_price - swing_high) / pip_mult
+            if distance_to_swing_high <= COUNTER_TREND_DISTANCE_PIPS and rsi_value < 60:
+                signal = 'SHORT'
+                entry_level = swing_high
+                level_type = 'SWING_HIGH_REJECTION'
+                logger.info(f"{instrument}: [HYBRID COUNTER-TREND SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), RSI={rsi_value:.1f} < 60, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
         
         # SHORT SIGNAL:
         # 1. Trend filter: DI- > DI+ (downtrend)
@@ -1037,6 +1049,14 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [HYBRID SKIP] SHORT - RSI={rsi_value:.1f} not < 60")
             else:
                 logger.info(f"{instrument}: [HYBRID SKIP] SHORT - Price {current_price:.5f} not < swing low {swing_low:.5f}")
+            
+            # ✅ v5.9 FIX: COUNTER-TREND LONG SIGNAL (bounce at support)
+            distance_to_swing_low = abs(current_price - swing_low) / pip_mult
+            if distance_to_swing_low <= COUNTER_TREND_DISTANCE_PIPS and rsi_value > 40:
+                signal = 'LONG'
+                entry_level = swing_low
+                level_type = 'SWING_LOW_BOUNCE'
+                logger.info(f"{instrument}: [HYBRID COUNTER-TREND LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), RSI={rsi_value:.1f} > 40, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
         
         if signal:
             logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | SL={sl_pips:.1f} pips (ATR)")
