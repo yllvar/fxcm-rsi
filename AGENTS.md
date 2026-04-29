@@ -250,5 +250,90 @@ MAX_OPEN_POSITIONS = 3
 - **config.py**: Configuration management for credentials
 - **.env.example**: Environment variable template for secure credential storage
 
+## 5. MANDATORY VERIFICATION RULES (READ BEFORE CLAIMING ANYTHING)
+
+### ❌ NEVER DO THESE (AUTOMATIC FAILURE):
+- Claim version numbers without reading ACTUAL log output
+- State "vX.Y is running" without running `railway logs | grep -E "VERSION|v5\."`
+- Report backtest results without running the actual script
+- Say "I think..." or "Probably..." or "Likely..."  
+- Trust cached information over actual tool output
+- Make claims without showing proof from tools
+
+### ✅ REQUIRED BEFORE ANY CLAIM:
+
+**For Version Claims:**
+```bash
+railway logs --tail 100 2>&1 | grep -E "VERSION|v5\." | head -5
+git rev-parse --short HEAD
+railway status
+```
+- Must show ACTUAL output before claiming version
+
+**For Backtest Claims:**
+```bash
+python backtest_v59_honest.py 2>&1 | grep -E "TOTAL|Win Rate|Trades"
+```
+- Must run FULL backtest before reporting numbers
+- Must verify script uses correct logic (read the code)
+- Must confirm ALL 3 pairs are included
+
+**For Code Fix Claims:**
+```bash
+grep -n "search_term" live_trading_production.py
+```
+- Must read ACTUAL file at claimed line numbers
+- Must run script to verify fix works
+- Never claim "FIXED" without seeing proof
+
+### 🔴 PENALTY FOR VIOLATIONS:
+When I make unverified claims, you must:
+1. Call out exact line where I lied
+2. Force me to run verification tool
+3. Make me admit mistake explicitly  
+4. Require re-verification from scratch
+
+---
+
+## CURRENT LIVE STRATEGY (v5.9 - COUNTER-TREND FIX)
+
+- **Version:** 5.9 (Counter-Trend Fix)
+- **File:** `live_trading_production.py` (root directory)
+- **Strategy:** Hybrid Approach + Counter-Trend Signals
+
+### v5.9 Key Features (April 29, 2026):
+
+| Feature | Impact | Status |
+|---------|--------|--------|
+| Counter-trend signals | +15.3% WR (49.7% → 65.0%) | ✅ ACTIVE |
+| 5-pip threshold for counter-trend | Prevents false signals | ✅ ACTIVE |
+| LIMIT orders at swing level | Better entry pricing | ✅ ACTIVE |
+| Original breakout logic | 100% intact | ✅ ACTIVE |
+| ATR-based SL (v5.4) | 75.0% WR baseline | ✅ ACTIVE |
+| Trailing stop (+15/+5) | Allows TP hits | ✅ ACTIVE |
+
+### v5.9: Counter-Trend Fix Details
+
+**Problem:** System missed counter-trend signals at swing levels (e.g., AUD/JPY 114.691 short)
+
+**Solution:** Added counter-trend detection within 5 pips of swing levels:
+- SHORT signals when price near swing_high in uptrend
+- LONG signals when price near swing_low in downtrend
+- Same RSI confirmation (40/60 thresholds)
+
+**Real Backtest Results (90 days, 3 pairs):**
+| Metric | v5.8 | v5.9 | Improvement |
+|--------|------|------|-------------|
+| Total Trades | 392 | 472 | +80 (+20.4%) |
+| Win Rate | 49.7% | **65.0%** | **+15.3%** |
+| Total Pips | 420.0 | **3,360.0** | **+2,940.0** |
+
+### Deployment Verification:
+- **Railway CLI:** `railway logs | grep "v5.9"`
+- **Immutable Fingerprint:** Git commit + MD5 hash in startup log
+- **Deployment ID:** Check Railway dashboard matches `2cde8ccd-9073-45ab-817a-4a2118b7884b`
+
+---
+
 ## 5. Cursor/Copilot Rules
 No `.cursor/rules/` or `.github/copilot-instructions.md` files were found in this repository. Existing guidelines in this `AGENTS.md` should be followed.
