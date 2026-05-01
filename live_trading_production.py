@@ -1002,24 +1002,47 @@ class RSILiveTrader:
         # v5.10.1: CRASH RECOVERY - If price moved >200 pips from H4 swing, use H1 levels
         crash_threshold = 200  # pips
         use_h1_swing = False
+        proxy_swing = False
         
         if swing_high is not None and swing_low is not None:
             dist_to_high = abs(current_price - swing_high) / pip_mult
             dist_to_low = abs(current_price - swing_low) / pip_mult
             
             if dist_to_high > crash_threshold or dist_to_low > crash_threshold:
-                logger.info(f"{instrument}: [CRASH MODE] Price {current_price:.5f} is {max(dist_to_high, dist_to_low):.1f} pips from H4 swing - switching to H1")
+                logger.info(f"{instrument}: [CRASH MODE] Price {current_price:.5f} is {max(dist_to_high, dist_to_low):.1f} pips from H4 swing - trying H1")
                 # Use H1 swing levels (more responsive to crashes)
-                swing_high, swing_high_idx = self.get_recent_swing(df_h1, swing_type='high')
-                swing_low, swing_low_idx = self.get_recent_swing(df_h1, swing_type='low')
-                use_h1_swing = True
+                h1_high, h1_high_idx = self.get_recent_swing(df_h1, swing_type='high')
+                h1_low, h1_low_idx = self.get_recent_swing(df_h1, swing_type='low')
+                
+                # v5.10.2: If H1 is ALSO stale (>200 pips), use current price as proxy
+                if h1_high is not None and h1_low is not None:
+                    h1_dist_high = abs(current_price - h1_high) / pip_mult
+                    h1_dist_low = abs(current_price - h1_low) / pip_mult
+                    
+                    if h1_dist_high > crash_threshold or h1_dist_low > crash_threshold:
+                        logger.info(f"{instrument}: [CRASH MODE] H1 levels ALSO stale (high={h1_dist_high:.1f}, low={h1_dist_low:.1f} pips) - using proxy")
+                        # Use current price ± 50 pips as proxy swing levels
+                        swing_high = current_price + (50.0 * pip_mult)
+                        swing_low = current_price - (50.0 * pip_mult)
+                        proxy_swing = True
+                        use_h1_swing = True
+                    else:
+                        swing_high, swing_low = h1_high, h1_low
+                        use_h1_swing = True
+                else:
+                    # H1 returned None - use proxy
+                    logger.info(f"{instrument}: [CRASH MODE] H1 levels None - using proxy")
+                    swing_high = current_price + (50.0 * pip_mult)
+                    swing_low = current_price - (50.0 * pip_mult)
+                    proxy_swing = True
+                    use_h1_swing = True
         
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
             return None, rsi_value, 'NO_SWING', adx_value, None, None
         
-        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({'H1' if use_h1_swing else 'H4'})")
-        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f} ({'H1' if use_h1_swing else 'H4'} swing)")
+        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')})")
+        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')} swing)")
         
         # v5.10.1: CRASH RECOVERY - If >200 pips from H4, use H1 and relax thresholds
         crash_mode = use_h1_swing  # Already using H1 because of crash
