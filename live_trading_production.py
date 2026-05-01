@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.9 (For Railway)
+LIVE TRADING - Hybrid Approach v5.10.2 (For Railway)
  
 Strategy v5.9 Changes (April 29, 2026):
  LIMIT ENTRY FIX - Changed from LIMIT to LIMIT_ENTRY for proper execution
@@ -326,7 +326,7 @@ class RSILiveTrader:
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"  - Counter-trend: WITHIN {COUNTER_TREND_DISTANCE_PIPS} pips of swing level")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v5.10 - ADDED mean-reversion signals | Support/Resistance entries")
+        logger.info(f"VERSION: v5.10.2 - PROPER FIX: Add calculate_swing_points(df_h1) to fix KeyError crash")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v5.9 code is RUNNING (commit {git_commit})")
         logger.info("="*60)
     
@@ -935,6 +935,7 @@ class RSILiveTrader:
         
         df_h1 = self.calculate_rsi(df_h1, RSI_PERIOD)
         df_h1 = self.calculate_atr(df_h1, ATR_PERIOD)
+        df_h1 = self.calculate_swing_points(df_h1, lookback=3)
         
         # Get current H1 ATR for SL calculation (v5.4)
         h1_atr = df_h1['ATR'].iloc[-1] if 'ATR' in df_h1.columns and not pd.isna(df_h1['ATR'].iloc[-1]) else 0

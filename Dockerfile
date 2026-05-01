@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260429-0200-v59-fix-one-directional-bug
+ARG CACHE_BUST=20260501-v5-10-2-PROPER-FIX
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
