@@ -995,16 +995,36 @@ class RSILiveTrader:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
             return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips
         
-        # Get recent swing points
+        # Get recent swing points from H4 (default)
         swing_high, swing_high_idx = self.get_recent_swing(df_h4, swing_type='high')
         swing_low, swing_low_idx = self.get_recent_swing(df_h4, swing_type='low')
         
+        # v5.10.1: CRASH RECOVERY - If price moved >200 pips from H4 swing, use H1 levels
+        crash_threshold = 200  # pips
+        use_h1_swing = False
+        
+        if swing_high is not None and swing_low is not None:
+            dist_to_high = abs(current_price - swing_high) / pip_mult
+            dist_to_low = abs(current_price - swing_low) / pip_mult
+            
+            if dist_to_high > crash_threshold or dist_to_low > crash_threshold:
+                logger.info(f"{instrument}: [CRASH MODE] Price {current_price:.5f} is {max(dist_to_high, dist_to_low):.1f} pips from H4 swing - switching to H1")
+                # Use H1 swing levels (more responsive to crashes)
+                swing_high, swing_high_idx = self.get_recent_swing(df_h1, swing_type='high')
+                swing_low, swing_low_idx = self.get_recent_swing(df_h1, swing_type='low')
+                use_h1_swing = True
+        
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
-            return None, rsi_value, 'NO_SWING', adx_value, None, None, sl_pips
+            return None, rsi_value, 'NO_SWING', adx_value, None, None
         
-        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f}")
-        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f}")
+        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({'H1' if use_h1_swing else 'H4'})")
+        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f} ({'H1' if use_h1_swing else 'H4'} swing)")
+        
+        # v5.10.1: CRASH RECOVERY - If >200 pips from H4, use H1 and relax thresholds
+        crash_mode = use_h1_swing  # Already using H1 because of crash
+        if crash_mode:
+            logger.info(f"{instrument}: [CRASH MODE] Using H1 swing levels for recovery (>{crash_threshold} pips from H4)")
         
         # Determine regime (for logging only, not used for signal)
         if adx_value >= ADX_STRONG_TREND:
@@ -1033,8 +1053,10 @@ class RSILiveTrader:
                 entry_distance = abs(current_price - swing_high) / pip_mult
                 logger.info(f"{instrument}: [ENTRY_DIST] LONG: price={current_price:.5f}, swing_high={swing_high:.5f}, distance={entry_distance:.1f} pips")
                 
-                if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
-                    logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
+                # v5.10.1: Relax threshold in crash mode
+                max_dist = 50.0 if crash_mode else MAX_ENTRY_DISTANCE_PIPS
+                if entry_distance > max_dist:
+                    logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {max_dist} pips){' [CRASH MODE]' if crash_mode else ''}")
                 elif rsi_value > 40:  # RSI confirmation for breakout
                     signal = 'LONG'
                     entry_level = swing_high
@@ -1056,12 +1078,14 @@ class RSILiveTrader:
             # --- MEAN-REVERSION LONG: Price near swing_low (support bounce) ---
             if signal is None:  # Only if no other signal
                 distance_to_swing_low = abs(current_price - swing_low) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
-                if distance_to_swing_low <= MEAN_REVERSION_THRESHOLD:
+                # v5.10.1: Crash recovery - relax threshold if in crash mode
+                threshold = 50.0 if crash_mode else MEAN_REVERSION_THRESHOLD
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={threshold} ({'CRASH' if crash_mode else 'NORMAL'})")
+                if distance_to_swing_low <= threshold:
                     signal = 'LONG'
                     entry_level = swing_low
                     level_type = 'SWING_LOW_BOUNCE'
-                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
+                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
         
         # ==========================================
         # SHORT SIGNALS  
@@ -1072,8 +1096,10 @@ class RSILiveTrader:
                 entry_distance = abs(swing_low - current_price) / pip_mult
                 logger.info(f"{instrument}: [ENTRY_DIST] SHORT: price={current_price:.5f}, swing_low={swing_low:.5f}, distance={entry_distance:.1f} pips")
                 
-                if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
-                    logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
+                # v5.10.1: Relax threshold in crash mode
+                max_dist = 50.0 if crash_mode else MAX_ENTRY_DISTANCE_PIPS
+                if entry_distance > max_dist:
+                    logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {max_dist} pips){' [CRASH MODE]' if crash_mode else ''}")
                 elif rsi_value < 60:  # RSI confirmation for breakout
                     signal = 'SHORT'
                     entry_level = swing_low
@@ -1095,12 +1121,14 @@ class RSILiveTrader:
             # --- MEAN-REVERSION SHORT: Price near swing_high (resistance rejection) ---
             if signal is None:  # Only if no other signal
                 distance_to_swing_high = abs(current_price - swing_high) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
-                if distance_to_swing_high <= MEAN_REVERSION_THRESHOLD:
+                # v5.10.1: Crash recovery - relax threshold if in crash mode
+                mr_threshold = 50.0 if crash_mode else MEAN_REVERSION_THRESHOLD
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={mr_threshold} ({'CRASH' if crash_mode else 'NORMAL'})")
+                if distance_to_swing_high <= mr_threshold:
                     signal = 'SHORT'
                     entry_level = swing_high
                     level_type = 'SWING_HIGH_REJECTION'
-                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
+                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
         
         else:
             logger.info(f"{instrument}: [HYBRID SKIP] - No clear trend direction (+DI={plus_di:.1f}, -DI={minus_di:.1f})")
