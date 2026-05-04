@@ -1420,6 +1420,114 @@ class RSILiveTrader:
                 traceback.print_exc()
             return None
     
+    def _get_pending_le_for_pair(self, instrument, entry_price):
+        """Check if a pending LE order already exists for this pair at this price.
+        Returns: list of order_ids for existing LEs, or empty list if none."""
+        try:
+            offer = self.get_offer(instrument)
+            if offer is None:
+                return []
+            
+            orders_table = self.fx.get_table(ForexConnect.ORDERS)
+            existing = []
+            for i in range(orders_table.size):
+                o = orders_table.get_row(i)
+                if (o['offer_id'] == offer.offer_id and 
+                    o['type'] == 'LE' and 
+                    abs(o['rate'] - entry_price) / 0.0001 < 0.1):
+                    existing.append(o['order_id'])
+            return existing
+        except Exception as e:
+            logger.warning(f"Error checking pending orders: {e}")
+            return []
+    
+    def _cancel_pending_order(self, order_id):
+        """Cancel a single pending order by ID using DELETE_ORDER command."""
+        try:
+            accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
+            if accounts_table.size == 0:
+                logger.error("No account found for cancelling order")
+                return False
+            
+            account = accounts_table.get_row(0)
+            
+            # Get order details to find offer_id and rate
+            orders_table = self.fx.get_table(ForexConnect.ORDERS)
+            offer_id = None
+            order_rate = None
+            for i in range(orders_table.size):
+                o = orders_table.get_row(i)
+                if o['order_id'] == order_id:
+                    offer_id = o['offer_id']
+                    order_rate = o['rate']
+                    break
+            
+            if not offer_id:
+                logger.warning(f"Order {order_id} not found (already cancelled?)")
+                return False
+            
+            # Delete the order
+            request = self.fx.create_order_request(
+                command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                OFFER_ID=offer_id,
+                ACCOUNT_ID=account.account_id,
+                ORDER_ID=order_id,
+                TIME_IN_FORCE=fxcorepy.Constants.TIF.IOC,
+            )
+            response = self.fx.send_request(request)
+            if response:
+                logger.info(f"Cancelled order {order_id} (offer={offer_id}, rate={order_rate:.5f})")
+                return True
+            logger.warning(f"Failed to cancel order {order_id}")
+            return False
+        except Exception as e:
+            logger.warning(f"Error cancelling order {order_id}: {e}")
+            return False
+    
+    def _cleanup_duplicate_orders(self):
+        """On startup, cancel duplicate pending LE orders (same pair, same entry level)."""
+        try:
+            orders_table = self.fx.get_table(ForexConnect.ORDERS)
+            if orders_table.size == 0:
+                logger.info("No pending orders to clean up")
+                return
+            
+            logger.info(f"Checking {orders_table.size} pending orders for duplicates...")
+            
+            # Group LE orders by (offer_id, rate)
+            order_groups = {}
+            for i in range(orders_table.size):
+                o = orders_table.get_row(i)
+                if o['type'] == 'LE':
+                    key = (o['offer_id'], round(o['rate'], 5))
+                    if key not in order_groups:
+                        order_groups[key] = []
+                    order_groups[key].append({
+                        'order_id': o['order_id'],
+                        'rate': o['rate'],
+                        'offer_id': o['offer_id'],
+                        'buy_sell': o['buy_sell'],
+                        'amount': o['amount'],
+                    })
+            
+            total_cancelled = 0
+            for key, orders in order_groups.items():
+                if len(orders) > 1:
+                    kept = orders[0]
+                    for dup in orders[1:]:
+                        logger.info(f"  Duplicate LE: {dup['order_id']} (offer={dup['offer_id']}, "
+                                   f"rate={dup['rate']:.5f}) - keeping {kept['order_id']}")
+                        if self._cancel_pending_order(dup['order_id']):
+                            total_cancelled += 1
+            
+            if total_cancelled == 0:
+                logger.info("No duplicate orders found - system is clean")
+            else:
+                logger.info(f"Cleaned up {total_cancelled} duplicate order(s)")
+                
+        except Exception as e:
+            logger.error(f"Error cleaning up duplicate orders: {e}")
+    
     def check_signals(self):
         """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY with SESSION FILTER"""
         results = []
@@ -1505,6 +1613,14 @@ class RSILiveTrader:
             logger.info(f"Regime: {regime}, ADX: {adx:.1f}, RSI: {rsi_str}, Level: {level_str}")
             logger.info(f"Session: {current_session} (UTC {current_hour:02d}:00)")
             logger.info(f"{'='*60}")
+            
+            # Guard: Skip if a pending LE already exists at this entry level
+            existing_les = self._get_pending_le_for_pair(instrument, entry_level)
+            if existing_les:
+                logger.info(f"{instrument}: Pending LE already exists at {entry_level:.5f} "
+                          f"(order_id={existing_les[0]}), skipping duplicate")
+                results.append({'instrument': instrument, 'status': 'duplicate_le'})
+                continue
             
             order_id = self.place_order(instrument, signal, entry_level, sl_pips=sl_pips)
             
@@ -1884,6 +2000,9 @@ class RSILiveTrader:
         logger.info("="*60)
         logger.info("SANITY CHECKS COMPLETE - Starting main loop")
         logger.info("="*60)
+        
+        # Clean up duplicate pending orders from previous deployments
+        self._cleanup_duplicate_orders()
         
         logger.info("Starting main trading loop")
         
