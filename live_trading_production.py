@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.10.2 (For Railway)
+LIVE TRADING - Hybrid Approach v5.10.3 - NEAREST SWING FIX
 
-Strategy v5.10.2 Changes (May 4, 2026):
+Strategy v5.10.3 Changes (May 4, 2026):
+- MEAN-REVERSION FIX: Now uses NEAREST swing level, not most recent
+- FIXES: Missed signals when older swing level is closer to current price
 - VERSION string SINGLE SOURCE OF TRUTH - Now defined at line 165
 - Fixed cosmetic log strings - All log now says v5.10.2 consistently
 - Added STARTUP SANITY CHECKS - Verify pairs connect, test signal, log config
@@ -165,7 +167,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "5.10.2"  # Single source of truth - update here only
+VERSION = "5.10.3"  # NEAREST SWING FIX: Mean-reversion uses nearest swing level
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
@@ -544,6 +546,39 @@ class RSILiveTrader:
             return last_swing['High'] if swing_type == 'high' else last_swing['Low'], swings.index[-1]
         
         return None, None
+    
+    def get_nearest_swing(self, df, swing_type='high', current_price=None, lookback=20):
+        """Get the NEAREST swing high/low to current price.
+        Uses simple peak detection (lookback=1) to find ALL nearby levels,
+        not just the strict IsSwingHigh/IsSwingLow from calculate_swing_points(lookback=3).
+
+        This is used for mean-reversion which needs to detect broader support/resistance zones."""
+        if current_price is None:
+            return None, None
+        
+        recent = df.tail(lookback)
+        nearest_val = None
+        nearest_idx = None
+        min_dist = float('inf')
+        
+        col = 'High' if swing_type == 'high' else 'Low'
+        
+        for i in range(1, len(recent) - 1):
+            if swing_type == 'high':
+                is_peak = (recent[col].iloc[i] > recent[col].iloc[i-1] and
+                          recent[col].iloc[i] >= recent[col].iloc[i+1])
+            else:
+                is_peak = (recent[col].iloc[i] < recent[col].iloc[i-1] and
+                          recent[col].iloc[i] <= recent[col].iloc[i+1])
+            
+            if is_peak:
+                dist = abs(current_price - recent[col].iloc[i])
+                if dist < min_dist:
+                    min_dist = dist
+                    nearest_val = recent[col].iloc[i]
+                    nearest_idx = recent.index[i]
+        
+        return nearest_val, nearest_idx
     
     def calculate_atr(self, df, period=14):
         """Calculate ATR (Average True Range)"""
@@ -1049,6 +1084,19 @@ class RSILiveTrader:
         logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')})")
         logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')} swing)")
         
+        # Mean-reversion uses NEAREST swing level, not most recent
+        nearest_swing_high, nearest_sh_idx = self.get_nearest_swing(df_h4, 'high', current_price)
+        nearest_swing_low, nearest_sl_idx = self.get_nearest_swing(df_h4, 'low', current_price)
+        # Fallback to recent swing if nearest fails
+        if nearest_swing_high is None:
+            nearest_swing_high = swing_high
+        if nearest_swing_low is None:
+            nearest_swing_low = swing_low
+        if nearest_swing_high != swing_high:
+            logger.info(f"{instrument}: [NEAREST] Mean-reversion will target nearest swing_high {nearest_swing_high:.5f} instead of recent {swing_high:.5f}")
+        if nearest_swing_low != swing_low:
+            logger.info(f"{instrument}: [NEAREST] Mean-reversion will target nearest swing_low {nearest_swing_low:.5f} instead of recent {swing_low:.5f}")
+        
         # v5.10.1: CRASH RECOVERY - If >200 pips from H4, use H1 and relax thresholds
         crash_mode = use_h1_swing  # Already using H1 because of crash
         if crash_mode:
@@ -1105,15 +1153,15 @@ class RSILiveTrader:
             
             # --- MEAN-REVERSION LONG: Price near swing_low (support bounce) ---
             if signal is None:  # Only if no other signal
-                distance_to_swing_low = abs(current_price - swing_low) / pip_mult
+                distance_to_swing_low = abs(current_price - nearest_swing_low) / pip_mult
                 # v5.10.1: Crash recovery - relax threshold if in crash mode
                 threshold = 50.0 if crash_mode else MEAN_REVERSION_THRESHOLD
                 logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={threshold} ({'CRASH' if crash_mode else 'NORMAL'})")
                 if distance_to_swing_low <= threshold:
                     signal = 'LONG'
-                    entry_level = swing_low
+                    entry_level = nearest_swing_low
                     level_type = 'SWING_LOW_BOUNCE'
-                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
+                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {nearest_swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
         
         # ==========================================
         # SHORT SIGNALS  
@@ -1148,15 +1196,15 @@ class RSILiveTrader:
             
             # --- MEAN-REVERSION SHORT: Price near swing_high (resistance rejection) ---
             if signal is None:  # Only if no other signal
-                distance_to_swing_high = abs(current_price - swing_high) / pip_mult
+                distance_to_swing_high = abs(current_price - nearest_swing_high) / pip_mult
                 # v5.10.1: Crash recovery - relax threshold if in crash mode
                 mr_threshold = 50.0 if crash_mode else MEAN_REVERSION_THRESHOLD
                 logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={mr_threshold} ({'CRASH' if crash_mode else 'NORMAL'})")
                 if distance_to_swing_high <= mr_threshold:
                     signal = 'SHORT'
-                    entry_level = swing_high
+                    entry_level = nearest_swing_high
                     level_type = 'SWING_HIGH_REJECTION'
-                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
+                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {nearest_swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
         
         else:
             logger.info(f"{instrument}: [HYBRID SKIP] - No clear trend direction (+DI={plus_di:.1f}, -DI={minus_di:.1f})")

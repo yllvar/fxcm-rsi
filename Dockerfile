@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260504-v5.10.2-FINAL-FIX
+ARG CACHE_BUST=20260504-NEAREST-SWING-FIX
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
