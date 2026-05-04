@@ -1110,6 +1110,22 @@ class RSILiveTrader:
         else:
             regime = 'TRANSITION'
         
+        # Dynamic mean-reversion threshold based on ADX trend strength.
+        # Range: use full MEAN_REVERSION_THRESHOLD (35 pips).
+        # Strong trend: very tight (10 pips) - only catch extremely close levels.
+        # In strong trends, 30+ pip pullbacks are unlikely; orders would never fill.
+        if crash_mode:
+            mr_threshold = 50.0
+        elif adx_value <= ADX_RANGE:
+            mr_threshold = MEAN_REVERSION_THRESHOLD  # 35 pips
+        elif adx_value >= ADX_STRONG_TREND:
+            mr_threshold = 10.0
+        else:
+            ratio = (adx_value - ADX_RANGE) / (ADX_STRONG_TREND - ADX_RANGE)
+            mr_threshold = MEAN_REVERSION_THRESHOLD - (MEAN_REVERSION_THRESHOLD - 10) * ratio
+        
+        logger.info(f"{instrument}: [MR THRESHOLD] ADX={adx_value:.1f} regime={regime} mr_threshold={mr_threshold:.1f} pips")
+        
         signal = None
         entry_level = None
         level_type = None
@@ -1154,10 +1170,8 @@ class RSILiveTrader:
             # --- MEAN-REVERSION LONG: Price near swing_low (support bounce) ---
             if signal is None:  # Only if no other signal
                 distance_to_swing_low = abs(current_price - nearest_swing_low) / pip_mult
-                # v5.10.1: Crash recovery - relax threshold if in crash mode
-                threshold = 50.0 if crash_mode else MEAN_REVERSION_THRESHOLD
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={threshold} ({'CRASH' if crash_mode else 'NORMAL'})")
-                if distance_to_swing_low <= threshold:
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={mr_threshold:.1f} ({regime}, {'CRASH' if crash_mode else 'ADX=' + str(adx_value)})")
+                if distance_to_swing_low <= mr_threshold:
                     signal = 'LONG'
                     entry_level = nearest_swing_low
                     level_type = 'SWING_LOW_BOUNCE'
@@ -1197,9 +1211,7 @@ class RSILiveTrader:
             # --- MEAN-REVERSION SHORT: Price near swing_high (resistance rejection) ---
             if signal is None:  # Only if no other signal
                 distance_to_swing_high = abs(current_price - nearest_swing_high) / pip_mult
-                # v5.10.1: Crash recovery - relax threshold if in crash mode
-                mr_threshold = 50.0 if crash_mode else MEAN_REVERSION_THRESHOLD
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={mr_threshold} ({'CRASH' if crash_mode else 'NORMAL'})")
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={mr_threshold:.1f} ({regime}, {'CRASH' if crash_mode else 'ADX=' + str(adx_value)})")
                 if distance_to_swing_high <= mr_threshold:
                     signal = 'SHORT'
                     entry_level = nearest_swing_high
