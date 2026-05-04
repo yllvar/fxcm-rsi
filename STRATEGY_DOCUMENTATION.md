@@ -1,6 +1,6 @@
 # Strategy Documentation
 
-## Current Strategy: Hybrid Approach v5.3
+## Current Strategy: Hybrid Approach v5.10.5 (Nearest Swing Fix)
 
 This document outlines the current live trading strategy and its evolution.
 
@@ -9,7 +9,7 @@ This document outlines the current live trading strategy and its evolution.
 ## Strategy Overview
 
 **Name:** Hybrid Approach Strategy  
-**Version:** 5.3 (Proper Trailing Stop)  
+**Version:** 5.10.5 (Nearest Swing Fix)  
 **Platform:** Railway (24/7 automated trading)  
 **Broker:** FXCM Demo Account
 

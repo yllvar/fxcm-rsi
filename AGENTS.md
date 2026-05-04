@@ -295,38 +295,56 @@ When I make unverified claims, you must:
 
 ---
 
-## CURRENT LIVE STRATEGY (v5.9 - COUNTER-TREND FIX)
+## CURRENT LIVE STRATEGY (v5.10.5 - NEAREST SWING FIX)
 
-- **Version:** 5.9 (Counter-Trend Fix)
+- **Version:** 5.10.5 (Nearest Swing Fix)
 - **File:** `live_trading_production.py` (root directory)
-- **Strategy:** Hybrid Approach + Counter-Trend Signals
+- **Strategy:** Hybrid Approach + Counter-Trend + Mean-Reversion (Nearest Swing)
 
-### v5.9 Key Features (April 29, 2026):
+### v5.10.5 Key Features (May 4, 2026):
 
 | Feature | Impact | Status |
 |---------|--------|--------|
-| Counter-trend signals | +15.3% WR (49.7% → 65.0%) | ✅ ACTIVE |
-| 5-pip threshold for counter-trend | Prevents false signals | ✅ ACTIVE |
-| LIMIT orders at swing level | Better entry pricing | ✅ ACTIVE |
-| Original breakout logic | 100% intact | ✅ ACTIVE |
+| Mean-reversion with NEAREST swing | Catches signals at older swing levels | ✅ ACTIVE |
+| Simple peak detection (lookback=1) | Finds ALL nearby support/resistance | ✅ ACTIVE |
+| Breakout (most recent swing) | Unchanged | ✅ ACTIVE |
+| Counter-trend (most recent swing) | Unchanged | ✅ ACTIVE |
 | ATR-based SL (v5.4) | 75.0% WR baseline | ✅ ACTIVE |
-| Trailing stop (+15/+5) | Allows TP hits | ✅ ACTIVE |
+| Crash recovery (H4→H1→Proxy) | Auto-fallback for stale levels | ✅ ACTIVE |
+| Mean-reversion (35 pip threshold) | No RSI required | ✅ ACTIVE |
 
-### v5.9: Counter-Trend Fix Details
+### v5.10.5: Nearest Swing Fix (May 4, 2026)
 
-**Problem:** System missed counter-trend signals at swing levels (e.g., AUD/JPY 114.691 short)
+**Problem:** Mean-reversion only checked the MOST RECENT swing level. If an older swing level was closer to current price, it was missed. AUD/JPY had swing_high at 113.205 (28 pips away) but system used 114.432 (150+ pips) because it was more recent.
 
-**Solution:** Added counter-trend detection within 5 pips of swing levels:
-- SHORT signals when price near swing_high in uptrend
-- LONG signals when price near swing_low in downtrend
-- Same RSI confirmation (40/60 thresholds)
+**Solution:** Added `get_nearest_swing()` method that uses simple peak detection (lookback=1) to find ALL nearby swing levels:
+- Mean-reversion now checks distance to CLOSEST swing level, not most recent
+- Breakout and counter-trend still use most recent swing (unchanged)
+- Signal priority: Breakout → Counter-trend → Mean-reversion (nearest)
 
-**Real Backtest Results (90 days, 3 pairs):**
-| Metric | v5.8 | v5.9 | Improvement |
-|--------|------|------|-------------|
-| Total Trades | 392 | 472 | +80 (+20.4%) |
-| Win Rate | 49.7% | **65.0%** | **+15.3%** |
-| Total Pips | 420.0 | **3,360.0** | **+2,940.0** |
+**Real FXCM Trade Data (April 29 - BEST day):**
+| Date | P/L | Version |
+|------|-----|---------|
+| April 29 | +356.65 | v5.9 (counter-trend added) |
+| April 30 | -36.52 | v5.10 (mean-reversion added) |
+
+### Version History (Quick Reference):
+| Version | Date | Key Feature |
+|---------|------|-------------|
+| 5.10.5 | May 4 | NEAREST SWING FIX - mean-reversion uses closest level |
+| 5.10.4 | May 3 | Market hours fix (Sun 21:00 UTC) |
+| 5.10.2 | May 1 | KeyError fix, sanity checks, version cleanup |
+| 5.10.1 | May 1 | Crash recovery H4→H1→Proxy |
+| 5.10 | Apr 30 | Mean-reversion (35 pips, no RSI) |
+| 5.9 | Apr 29 | Counter-trend signals (5 pips) |
+| 5.8 | Apr 29 | LIMIT orders at swing level |
+| 5.7 | Apr 23 | Entry distance filter (15 pips) |
+
+### Deployment Verification:
+- **Railway CLI:** `railway logs | grep "v5.10.5"`
+- **Deployment ID:** `5edb022b-55f7-409e-b30b-9cb68557267e`
+- **VERSION constant:** `VERSION = "5.10.5"` at line 168
+- **Signal verification:** Look for `[NEAREST]` in Railway logs |
 
 ### Deployment Verification:
 - **Railway CLI:** `railway logs | grep "v5.9"`

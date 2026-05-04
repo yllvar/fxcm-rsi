@@ -2,6 +2,87 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [5.10.5] - 2026-05-04 - NEAREST SWING FIX - Mean-reversion uses nearest swing, not most recent
+
+### Fixed
+- Mean-reversion signals now use NEAREST swing level (simple peak detection), not most recent
+- Previously: Only checked most recent swing_high/swing_low for mean-reversion
+- Now: Checks ALL swing levels in lookback, picks closest to current price
+- Fixes missed signals when older swing level is closer (e.g., AUD/JPY missed 113.205)
+- get_nearest_swing() method added
+- Breakout and counter-trend still use most recent swing (from get_recent_swing())
+
+### Version Note
+- Renamed from v5.10.3 to v5.10.5 to avoid conflict with old market-hours v5.10.3 (deployed May 2)
+
+## [5.10.4] - 2026-05-03 - Market Hours Fix (DEPLOYED SEPARATELY, not in git)
+
+### Fixed
+- MARKET_OPEN_HOUR changed from 22 to 21 (Sunday 21:00 UTC)
+- FXCM opens Sunday 21:00 UTC when Tokyo session starts
+- v5.10.3 was opening Monday 22:00 UTC = 22 hours LATE
+
+## [5.10.3] - 2026-05-02 - Market Hours Fix Attempt (DEPLOYED SEPARATELY, not in git) [BUGGY]
+
+### Changed
+- MARKET_OPEN_HOUR = 22 (was 21)
+- WRONG: Opened Mon 22:00 UTC = Tue 06:00 MYT
+
+## [5.10.2] - 2026-05-01 to 2026-05-04 - KeyError Fix + Version Cleanup + Sanity Checks
+
+### Fixed
+- KeyError crash: Added calculate_swing_points(df_h1, lookback=3) at signal function start
+- Version strings: Now use single VERSION constant instead of hardcoded strings
+- Shebang: Restored #!/usr/bin/env python3 (was accidentally removed)
+- Added STARTUP SANITY CHECKS: [CHECK 1] pairs connect, [CHECK 2] test signal, [CHECK 3] config values
+
+### Changed
+- VERSION = "5.10.2" defined once at line 168
+- All log strings now reference VERSION variable
+- Railway CACHE_BUST updated
+
+## [5.10.1] - 2026-05-01 - Crash Recovery: H4 → H1 → Proxy Fallback
+
+### Added
+- crash_threshold = 200 pips: If price moves > 200 pips from H4 swing, switch to H1
+- If H1 ALSO stale (> 200 pips), use proxy: current_price ± 50 pips
+- Proxy fallback for when H1 returns None
+- Crash mode relaxes thresholds (entry distance 50, mean-reversion 50)
+
+## [5.10] - 2026-04-30 - Mean-Reversion Signals
+
+### Added
+- MEAN_REVERSION_THRESHOLD = 35.0 pips
+- Mean-reversion LONG at support (swing_low bounce, no RSI required)
+- Mean-reversion SHORT at resistance (swing_high rejection, no RSI required)
+- Signal priority: Breakout → Counter-trend → Mean-reversion
+
+## [5.9] - 2026-04-29 - Counter-Trend Signals (One-Directional Bug Fix)
+
+### Added
+- COUNTER_TREND_DISTANCE_PIPS = 5.0 pips
+- Counter-trend SHORT: Price near swing_high in uptrend + RSI < 60
+- Counter-trend LONG: Price near swing_low in downtrend + RSI > 40
+
+### Fixed
+- One-directional bug: System only checked breakout in trend direction, missed reversal signals
+
+## [5.8] - 2026-04-29 - LIMIT Orders at Swing Level
+
+### Changed
+- Entry type changed from MARKET to LIMIT at swing level
+- Previously: Market orders executed 15-48 pips past swing level
+- Now: Limit orders fill at exact swing_high/swing_low
+- Entry price = swing level (0 pips past), fills 89% of the time
+
+## [5.7] - 2026-04-23 - Entry Distance Filter Reduction
+
+### Changed
+- MAX_ENTRY_DISTANCE_PIPS reduced from 30 to 15
+- Prevents late entries by requiring closer proximity to swing points
+
+---
+
 ## [5.5] - 2026-04-23 - CRITICAL: Entry Distance Filter Bug Fix
 
 ### The Problem

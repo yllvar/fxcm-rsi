@@ -1,4 +1,12 @@
 # v5.10.3→v5.10.4 Documentation (DEPRECATED)
+
+**WARNING: Version Number Conflict**
+- This document describes OLD v5.10.3/v5.10.4 (market hours fix, May 2-3)
+- CURRENT version is v5.10.5 (nearest swing fix, May 4)
+- The old v5.10.3 had different numbering than current v5.10.3
+- See V510_DOCUMENTATION.md for current v5.10.5 docs
+
+**Status:** DEPRECATED - Historical reference only
 **IMPORTANT**: This version is DEPRECATED. See [V5104_COMPLETE_DOCUMENTATION.md](./V5104_COMPLETE_DOCUMENTATION.md)
 
 **LIVE TRADING - Hybrid Approach with Market Hours**

@@ -1,4 +1,11 @@
-# v5.10.4 Comprehensive Documentation (FINAL)
+# v5.10.4 Comprehensive Documentation (FINAL, HISTORICAL)
+
+**WARNING: VERSION NUMBER CONFLICT**
+- This document describes old v5.10.3/v5.10.4 (market hours fix, May 2-3)
+- CURRENT version is v5.10.5 (nearest swing fix, May 4)
+- See V510_DOCUMENTATION.md for current v5.10.5 docs
+
+**Status:** HISTORICAL - Market hours fix docs (deprecated)
 **LIVE TRADING - Hybrid Approach with FIXED Market Hours**
 **Last Updated:** 2026-05-03
 **Status:** DEPLOYED & ACTIVE

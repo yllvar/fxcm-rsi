@@ -1,8 +1,8 @@
 # Live Trading System - Current Status
 
-**Last Updated:** April 23, 2026, 22:35 UTC  
-**Version:** 5.5 (Entry Distance Filter Bug Fix)  
-**Status:** ✅ RUNNING - abs() fix deployed, fresh rebuild
+**Last Updated:** May 4, 2026, 17:08 UTC  
+**Version:** 5.10.5 (Nearest Swing Fix)  
+**Status:** ✅ RUNNING - v5.10.5 deployed on Railway (deployment: 5edb022b)
 
 ---
 

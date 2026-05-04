@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.10.3 - NEAREST SWING FIX
+LIVE TRADING - Hybrid Approach v5.10.5 - NEAREST SWING FIX
 
-Strategy v5.10.3 Changes (May 4, 2026):
+Strategy v5.10.5 Changes (May 4, 2026):
 - MEAN-REVERSION FIX: Now uses NEAREST swing level, not most recent
 - FIXES: Missed signals when older swing level is closer to current price
 - VERSION string SINGLE SOURCE OF TRUTH - Now defined at line 165
@@ -167,7 +167,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "5.10.3"  # NEAREST SWING FIX: Mean-reversion uses nearest swing level
+VERSION = "5.10.5"  # NEAREST SWING FIX: Mean-reversion uses nearest swing level
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP

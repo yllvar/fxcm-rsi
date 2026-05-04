@@ -4,7 +4,7 @@
 
 This repository contains an automated forex trading system using FXCM's ForexConnectAPI.
 
-**Current Version:** 3.5.2 (Spread Protection + Auto-Reconnect)  
+**Current Version:** v5.10.5 (Nearest Swing Fix - Mean-reversion uses closest swing)  
 **Status:** Live on Railway (24/7)
 
 ---
@@ -24,7 +24,7 @@ python backtest_v34_full.py --start 2024-01-01 --end 2025-01-01
 
 ---
 
-## Strategy Features (v3.5.2)
+## Strategy Features (v5.10.5)
 
 - **Adaptive Regime Detection** - Uses ADX to detect trend vs range markets
 - **High Volatility Mode** - ADX 40/25 thresholds
@@ -66,14 +66,14 @@ python backtest_v34_full.py --start 2024-01-01 --end 2025-01-01
 
 | File | Description |
 |------|-------------|
-| `live_trading_production.py` | Main trading script (v3.5.2) |
+| `live_trading_production.py` | Main trading script (v5.10.5) |
 | `deploy_live/` | Railway deployment folder |
 | `backtest_v34_full.py` | Full backtest script |
 | `test_high_volatility.py` | Strategy parameter testing |
 
 ---
 
-## Parameters (v3.5.2)
+## Parameters (v5.10.5)
 
 ```python
 ADX_STRONG_TREND = 40          # Trend threshold
@@ -107,5 +107,5 @@ railway logs --tail 30
 
 - ✅ Connection drops (auto-reconnect in v3.5.1)
 - ✅ Login failures (retry logic in v3.5.1)
-- ✅ SL validation error (spread check in v3.5.2)
-- ✅ High spread orders (skip in v3.5.2)
+- ✅ SL validation error (spread check in v5.10.5)
+- ✅ High spread orders (skip in v5.10.5)
