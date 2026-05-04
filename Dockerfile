@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260504-v5.10.6-CANCEL-FIXED
+ARG CACHE_BUST=20260504-v5.10.6-ADX-GATED-MR
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
