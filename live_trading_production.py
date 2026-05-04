@@ -1,8 +1,10 @@
-#!/usr/bin/env python3
-"""
+#!
 LIVE TRADING - Hybrid Approach v5.10.2 (For Railway)
- 
-Strategy v5.9 Changes (April 29, 2026):
+
+Strategy v5.10.2 Changes (May 4, 2026):
+- VERSION string SINGLE SOURCE OF TRUTH - Now defined at line 165
+- Fixed cosmetic log strings - All log now says v5.10.2 consistently
+- Added STARTUP SANITY CHECKS - Verify pairs connect, test signal, log config
  LIMIT ENTRY FIX - Changed from LIMIT to LIMIT_ENTRY for proper execution
  
  Problem identified:
@@ -162,6 +164,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
+VERSION = "5.10.2"  # Single source of truth - update here only
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
@@ -287,7 +290,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info("HYBRID APPROACH v5.9 - COUNTER-TREND FIX (one-directional bug)")
+        logger.info(f"HYBRID APPROACH v{VERSION} - Counter-trend + Mean-reversion Signals")
         logger.info("="*60)
         # IMMUTABLE FINGERPRINT - CANNOT BE FAKED
         try:
@@ -326,8 +329,8 @@ class RSILiveTrader:
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"  - Counter-trend: WITHIN {COUNTER_TREND_DISTANCE_PIPS} pips of swing level")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v5.10.2 - PROPER FIX: Add calculate_swing_points(df_h1) to fix KeyError crash")
-        logger.info(f"STARTUP_VERIFICATION: If you see this, v5.9 code is RUNNING (commit {git_commit})")
+        logger.info(f"VERSION: v{VERSION} - Counter-trend + Mean-reversion + Crash Recovery")
+        logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -915,7 +918,7 @@ class RSILiveTrader:
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
         """
-        logger.info(f"{instrument}: [HYBRID v5.9] get_adaptive_signal called")
+        logger.info(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
@@ -1784,6 +1787,54 @@ class RSILiveTrader:
         if not self.connect():
             logger.error("Failed to connect, exiting")
             return
+        
+        # ==========================================
+        # STARTUP SANITY CHECKS
+        # ==========================================
+        logger.info("="*60)
+        logger.info("RUNNING STARTUP SANITY CHECKS...")
+        logger.info("="*60)
+        
+        # Check 1: Verify all pairs can connect
+        logger.info("[CHECK 1] Verifying all pairs can fetch offers...")
+        for pair in PAIRS:
+            offer = self.get_offer(pair)
+            if offer is None:
+                logger.error(f"[FAIL] Cannot fetch offer for {pair}")
+            else:
+                logger.info(f"[PASS] {pair}: Bid={offer.bid:.5f}, Ask={offer.ask:.5f}")
+        
+        # Check 2: Run test signal for EUR/JPY
+        logger.info("[CHECK 2] Running test signal check on EUR/JPY...")
+        try:
+            test_signal, test_rsi, test_regime, test_adx, test_entry, test_level, test_indicators = self.get_adaptive_signal('EUR/JPY')
+            if test_signal is not None:
+                logger.info(f"[PASS] Test signal: {test_signal} at {test_entry}")
+            else:
+                logger.info(f"[INFO] No signal (normal - waiting for setup)")
+            logger.info(f"[PASS] Signal function executed successfully")
+        except Exception as e:
+            logger.error(f"[FAIL] Signal check failed: {e}")
+        
+        # Check 3: Log all config values
+        logger.info("="*60)
+        logger.info("[CHECK 3] Configuration Values:")
+        logger.info(f"  VERSION: v{VERSION}")
+        logger.info(f"  PAIRS: {PAIRS}")
+        logger.info(f"  CHECK_INTERVAL: {CHECK_INTERVAL}s")
+        logger.info(f"  TP_PIPS: {TP_PIPS}")
+        logger.info(f"  MIN_SL_PIPS: {MIN_SL_PIPS}")
+        logger.info(f"  ATR_SL_MULTIPLIER: {ATR_SL_MULTIPLIER}")
+        logger.info(f"  TRAIL_ACTIVATE_PIPS: {TRAIL_ACTIVATE_PIPS}")
+        logger.info(f"  TRAIL_STOP_PIPS: {TRAIL_STOP_PIPS}")
+        logger.info(f"  MAX_ENTRY_DISTANCE_PIPS: {MAX_ENTRY_DISTANCE_PIPS}")
+        logger.info(f"  COUNTER_TREND_DISTANCE_PIPS: {COUNTER_TREND_DISTANCE_PIPS}")
+        logger.info(f"  MEAN_REVERSION_THRESHOLD: {MEAN_REVERSION_THRESHOLD}")
+        logger.info(f"  ADX_STRONG_TREND: {ADX_STRONG_TREND}")
+        logger.info(f"  ADX_RANGE: {ADX_RANGE}")
+        logger.info("="*60)
+        logger.info("SANITY CHECKS COMPLETE - Starting main loop")
+        logger.info("="*60)
         
         logger.info("Starting main trading loop")
         
