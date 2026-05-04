@@ -1451,35 +1451,17 @@ class RSILiveTrader:
             
             account = accounts_table.get_row(0)
             
-            # Get order details to find offer_id and rate
-            orders_table = self.fx.get_table(ForexConnect.ORDERS)
-            offer_id = None
-            order_rate = None
-            for i in range(orders_table.size):
-                o = orders_table.get_row(i)
-                if o['order_id'] == order_id:
-                    offer_id = o['offer_id']
-                    order_rate = o['rate']
-                    break
-            
-            if not offer_id:
-                logger.warning(f"Order {order_id} not found (already cancelled?)")
-                return False
-            
-            # Delete the order
+            # Delete the order directly by ID
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.DELETE_ORDER,
-                OFFER_ID=offer_id,
+                order_type=fxcorepy.Constants.Orders.LIMIT_ENTRY,
                 ACCOUNT_ID=account.account_id,
-                ORDER_ID=order_id,
+                ORDER_ID=str(order_id),
                 TIME_IN_FORCE=fxcorepy.Constants.TIF.IOC,
             )
             response = self.fx.send_request(request)
-            if response:
-                logger.info(f"Cancelled order {order_id} (offer={offer_id}, rate={order_rate:.5f})")
-                return True
-            logger.warning(f"Failed to cancel order {order_id}")
-            return False
+            logger.info(f"Cancelled order {order_id}")
+            return True
         except Exception as e:
             logger.warning(f"Error cancelling order {order_id}: {e}")
             return False
