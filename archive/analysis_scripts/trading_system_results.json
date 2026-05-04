@@ -1,0 +1,142 @@
+{
+  "training": {
+    "train_metrics": {
+      "cv_scores_mean": 0.5248945147679325,
+      "cv_scores_std": 0.009388646564432402,
+      "train_accuracy": 0.5380472957152892,
+      "train_auc": 0.555800100449831
+    },
+    "test_metrics": {
+      "accuracy": 0.5084653194975424,
+      "precision": 0.46885245901639344,
+      "recall": 0.1623155505107832,
+      "f1": 0.2411467116357504,
+      "auc": 0.5158109803453014,
+      "confusion_matrix": [
+        [
+          788,
+          162
+        ],
+        [
+          738,
+          143
+        ]
+      ],
+      "directional_accuracy": 0.5084653194975424,
+      "avg_confidence_up": 0.5364700855084177,
+      "avg_confidence_down": 0.4775653894420947,
+      "high_confidence_accuracy": 0.4090909090909091,
+      "high_confidence_pct": 0.012015292190060076
+    },
+    "optimal_threshold": 0.52,
+    "feature_importance": [
+      {
+        "feature": "volume_ratio_lag_5",
+        "coefficient": -0.03707987190372044,
+        "abs_coefficient": 0.03707987190372044,
+        "direction": "down"
+      },
+      {
+        "feature": "volatility_5",
+        "coefficient": -0.031248590221880045,
+        "abs_coefficient": 0.031248590221880045,
+        "direction": "down"
+      },
+      {
+        "feature": "volume_ratio_lag_3",
+        "coefficient": -0.022004840067192336,
+        "abs_coefficient": 0.022004840067192336,
+        "direction": "down"
+      },
+      {
+        "feature": "volume_sma_10",
+        "coefficient": -0.02084405695070762,
+        "abs_coefficient": 0.02084405695070762,
+        "direction": "down"
+      },
+      {
+        "feature": "consecutive_bullish",
+        "coefficient": -0.020030248084085604,
+        "abs_coefficient": 0.020030248084085604,
+        "direction": "down"
+      },
+      {
+        "feature": "consecutive_bearish",
+        "coefficient": -0.020030248084085604,
+        "abs_coefficient": 0.020030248084085604,
+        "direction": "down"
+      },
+      {
+        "feature": "return_lag_5",
+        "coefficient": -0.018703786541508647,
+        "abs_coefficient": 0.018703786541508647,
+        "direction": "down"
+      },
+      {
+        "feature": "vol_ratio_5_20",
+        "coefficient": -0.018535903904744463,
+        "abs_coefficient": 0.018535903904744463,
+        "direction": "down"
+      },
+      {
+        "feature": "volume_ratio_lag_1",
+        "coefficient": -0.017149821646221263,
+        "abs_coefficient": 0.017149821646221263,
+        "direction": "down"
+      },
+      {
+        "feature": "volume_ratio_20",
+        "coefficient": -0.01699752318765973,
+        "abs_coefficient": 0.01699752318765973,
+        "direction": "down"
+      },
+      {
+        "feature": "low_20",
+        "coefficient": -0.015832424095041212,
+        "abs_coefficient": 0.015832424095041212,
+        "direction": "down"
+      },
+      {
+        "feature": "return_lag_3",
+        "coefficient": -0.014741327162312435,
+        "abs_coefficient": 0.014741327162312435,
+        "direction": "down"
+      },
+      {
+        "feature": "ema_5",
+        "coefficient": -0.01457376166443179,
+        "abs_coefficient": 0.01457376166443179,
+        "direction": "down"
+      },
+      {
+        "feature": "sma_5",
+        "coefficient": -0.014468161288324516,
+        "abs_coefficient": 0.014468161288324516,
+        "direction": "down"
+      },
+      {
+        "feature": "sma_10",
+        "coefficient": -0.014456720970064823,
+        "abs_coefficient": 0.014456720970064823,
+        "direction": "down"
+      }
+    ]
+  },
+  "signals": {
+    "total_predictions": 1831,
+    "signals_generated": 1035,
+    "signal_rate": 0.5652648825778264,
+    "low_confidence_signals": 978,
+    "medium_confidence_signals": 54,
+    "high_confidence_signals": 3
+  },
+  "backtest": {
+    "total_trades": 979,
+    "win_rate": 0.4586312563840654,
+    "net_profit": -228.5800000000212,
+    "profit_factor": 0.7795480629201272,
+    "sharpe_ratio": -1.96088364929343,
+    "max_drawdown_pct": 0.024047000000055777,
+    "avg_risk_reward": 0.9201792279458073
+  }
+}

@@ -1,0 +1,2 @@
+ARG CACHE_BUST={{cache}}
+FROM python:3.7-slim

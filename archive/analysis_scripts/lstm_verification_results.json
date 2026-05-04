@@ -1,0 +1,102 @@
+{
+  "timestamp": "2026-03-31T23:16:57.855126",
+  "results": [
+    {
+      "model": "Persistence",
+      "rmse": 0.0010107460534828552,
+      "r2": -1.2235500783849824,
+      "directional_accuracy": 0.4810126582278481,
+      "mae": 0.0007697041300692723,
+      "pair": "EURUSD"
+    },
+    {
+      "model": "Random",
+      "rmse": 0.000898747046410681,
+      "r2": -0.7755527410553864,
+      "directional_accuracy": 0.575,
+      "mae": 0.0007183359076159039,
+      "pair": "EURUSD"
+    },
+    {
+      "model": "Linear Regression",
+      "rmse": 0.0007197197270645746,
+      "r2": -0.13863738250083268,
+      "directional_accuracy": 0.575,
+      "mae": 0.000532450645726882,
+      "pair": "EURUSD"
+    },
+    {
+      "model": "LSTM",
+      "rmse": 0.001705769450820041,
+      "r2": -5.395865013410581,
+      "directional_accuracy": 0.575,
+      "mae": 0.0015400088834049085,
+      "pair": "EURUSD"
+    },
+    {
+      "model": "Persistence",
+      "rmse": 0.0009013751743543673,
+      "r2": -1.1370050679606183,
+      "directional_accuracy": 0.43037974683544306,
+      "mae": 0.0007089207398091848,
+      "pair": "USDJPY"
+    },
+    {
+      "model": "Random",
+      "rmse": 0.0008581818248919088,
+      "r2": -0.9580289195668117,
+      "directional_accuracy": 0.5,
+      "mae": 0.0006771185555484314,
+      "pair": "USDJPY"
+    },
+    {
+      "model": "Linear Regression",
+      "rmse": 0.0006387923749893936,
+      "r2": -0.08487555574739747,
+      "directional_accuracy": 0.525,
+      "mae": 0.00047597479295075377,
+      "pair": "USDJPY"
+    },
+    {
+      "model": "LSTM",
+      "rmse": 0.0027220776997390027,
+      "r2": -18.699786171025053,
+      "directional_accuracy": 0.4875,
+      "mae": 0.002234090701364111,
+      "pair": "USDJPY"
+    },
+    {
+      "model": "Persistence",
+      "rmse": 0.0009577690700188524,
+      "r2": -0.7129688769782545,
+      "directional_accuracy": 0.5128205128205128,
+      "mae": 0.0007166171886550707,
+      "pair": "GBPJPY"
+    },
+    {
+      "model": "Random",
+      "rmse": 0.0009694306033474728,
+      "r2": -0.7703091463683365,
+      "directional_accuracy": 0.5316455696202531,
+      "mae": 0.0007579946899268275,
+      "pair": "GBPJPY"
+    },
+    {
+      "model": "Linear Regression",
+      "rmse": 0.0007567403975430829,
+      "r2": -0.0787219095130971,
+      "directional_accuracy": 0.5316455696202531,
+      "mae": 0.0005338335877637314,
+      "pair": "GBPJPY"
+    },
+    {
+      "model": "LSTM",
+      "rmse": 0.0011056484580344726,
+      "r2": -1.3027659079240412,
+      "directional_accuracy": 0.45569620253164556,
+      "mae": 0.0009471524369896699,
+      "pair": "GBPJPY"
+    }
+  ],
+  "verdict": "NOT VIABLE - Signal too weak"
+}

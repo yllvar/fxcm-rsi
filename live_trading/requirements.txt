@@ -1,0 +1,24 @@
+# Live Trading System Requirements
+# Optimized Statistical Arbitrage Strategy
+
+# Core dependencies
+pandas>=1.5.0
+numpy>=1.23.0
+pyyaml>=6.0
+
+# ForexConnect API (for live trading)
+# Note: Install from FXCM website
+# forexconnect>=1.0.0
+
+# Optional: For Telegram alerts
+# python-telegram-bot>=20.0
+
+# Optional: For web dashboard
+# flask>=2.0.0
+
+# Optional: For database storage
+# sqlalchemy>=1.4.0
+
+# Development
+pytest>=7.0.0
+black>=22.0.0

@@ -1,0 +1,1 @@
+worker: python live_trading_production.py

@@ -1,0 +1,142 @@
+{
+  "training": {
+    "train_metrics": {
+      "cv_scores_mean": 0.5139204545454545,
+      "cv_scores_std": 0.02595042556061191,
+      "train_accuracy": 0.5519526627218935,
+      "train_auc": 0.5721913110764117
+    },
+    "test_metrics": {
+      "accuracy": 0.4988962472406181,
+      "precision": 0.4768133174791914,
+      "recall": 0.4614499424626007,
+      "f1": 0.46900584795321637,
+      "auc": 0.4995173692168202,
+      "confusion_matrix": [
+        [
+          503,
+          440
+        ],
+        [
+          468,
+          401
+        ]
+      ],
+      "directional_accuracy": 0.4988962472406181,
+      "avg_confidence_up": 0.5625136803627454,
+      "avg_confidence_down": 0.4746267720926237,
+      "high_confidence_accuracy": 0.5104895104895105,
+      "high_confidence_pct": 0.07891832229580574
+    },
+    "optimal_threshold": 0.52,
+    "feature_importance": [
+      {
+        "feature": "USDJPY_volume",
+        "coefficient": -0.11561280574652848,
+        "abs_coefficient": 0.11561280574652848,
+        "direction": "down"
+      },
+      {
+        "feature": "hour_cos",
+        "coefficient": 0.1107333169813485,
+        "abs_coefficient": 0.1107333169813485,
+        "direction": "up"
+      },
+      {
+        "feature": "GBPJPY_return_1",
+        "coefficient": 0.09418394050368595,
+        "abs_coefficient": 0.09418394050368595,
+        "direction": "up"
+      },
+      {
+        "feature": "volume_ratio_10",
+        "coefficient": 0.09324512136635152,
+        "abs_coefficient": 0.09324512136635152,
+        "direction": "up"
+      },
+      {
+        "feature": "USDJPY_return_5",
+        "coefficient": -0.07826888049544606,
+        "abs_coefficient": 0.07826888049544606,
+        "direction": "down"
+      },
+      {
+        "feature": "vol_regime",
+        "coefficient": -0.0762150450541196,
+        "abs_coefficient": 0.0762150450541196,
+        "direction": "down"
+      },
+      {
+        "feature": "atr_14",
+        "coefficient": 0.07594786427281039,
+        "abs_coefficient": 0.07594786427281039,
+        "direction": "up"
+      },
+      {
+        "feature": "rsi_lag_3",
+        "coefficient": 0.06769481136513492,
+        "abs_coefficient": 0.06769481136513492,
+        "direction": "up"
+      },
+      {
+        "feature": "true_range",
+        "coefficient": 0.05803217883930917,
+        "abs_coefficient": 0.05803217883930917,
+        "direction": "up"
+      },
+      {
+        "feature": "vol_adj_return_5",
+        "coefficient": 0.05652763690357312,
+        "abs_coefficient": 0.05652763690357312,
+        "direction": "up"
+      },
+      {
+        "feature": "is_bullish",
+        "coefficient": -0.05617493759812642,
+        "abs_coefficient": 0.05617493759812642,
+        "direction": "down"
+      },
+      {
+        "feature": "eur_jpy_change",
+        "coefficient": -0.05353427296991393,
+        "abs_coefficient": 0.05353427296991393,
+        "direction": "down"
+      },
+      {
+        "feature": "is_european_session",
+        "coefficient": -0.051548070427466404,
+        "abs_coefficient": 0.051548070427466404,
+        "direction": "down"
+      },
+      {
+        "feature": "price_sma_10_ratio",
+        "coefficient": -0.0508781268150089,
+        "abs_coefficient": 0.0508781268150089,
+        "direction": "down"
+      },
+      {
+        "feature": "USDJPY_return_1",
+        "coefficient": -0.04715675152430489,
+        "abs_coefficient": 0.04715675152430489,
+        "direction": "down"
+      }
+    ]
+  },
+  "signals": {
+    "total_predictions": 1812,
+    "signals_generated": 1310,
+    "signal_rate": 0.7229580573951435,
+    "low_confidence_signals": 1025,
+    "medium_confidence_signals": 272,
+    "high_confidence_signals": 13
+  },
+  "backtest": {
+    "total_trades": 1205,
+    "win_rate": 0.4298755186721992,
+    "net_profit": -300.2100000000037,
+    "profit_factor": 0.7574452613719059,
+    "sharpe_ratio": -2.1854550953984586,
+    "max_drawdown_pct": 0.03130033463948641,
+    "avg_risk_reward": 1.0045654335183385
+  }
+}

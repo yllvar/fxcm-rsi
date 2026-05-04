@@ -1,0 +1,52 @@
+# Large data directories - not needed for live trading
+statistical_arbitrage/
+History/
+data/
+*.csv
+*.zip
+*.7z
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+venv/
+env/
+.venv/
+.env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs and results (will be created at runtime)
+logs/
+results/
+*.log
+
+# Local config
+.env.local
+.env.*.local
+
+# Test files
+tests/
+*.test.py
+test_*.py
+
+# Documentation
+docs/
+*.md
+!README.md

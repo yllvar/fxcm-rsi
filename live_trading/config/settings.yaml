@@ -1,0 +1,47 @@
+# Live Trading System Configuration
+# Optimized Statistical Arbitrage Strategy
+
+# Trading Parameters
+trading:
+  pairs:
+    - EUR/USD
+    - GBP/USD
+  timeframe: H1
+  position_size_pct: 0.10
+  max_positions: 2
+
+# Strategy Parameters (Optimized)
+strategy:
+  lookback_period: 15
+  entry_threshold: 2.2
+  exit_threshold: 0.4
+  stop_loss_threshold: 3.0
+  min_correlation: 0.65
+
+# Risk Parameters
+risk:
+  max_daily_loss_pct: 0.03      # 3% max daily loss
+  max_weekly_loss_pct: 0.05     # 5% max weekly loss
+  max_drawdown_pct: 0.10        # 10% max drawdown
+  max_position_size_pct: 0.10   # 10% max position size
+  transaction_cost_pips: 1.5    # 1.5 pips per trade
+
+# Monitoring
+monitoring:
+  telegram_enabled: false        # Set to true and add token/chat_id
+  dashboard_enabled: false
+  dashboard_port: 8080
+  log_level: INFO
+
+# Data Storage
+storage:
+  database_path: ./data/trading.db
+  backup_enabled: true
+  backup_interval_hours: 24
+
+# API Configuration (add to secrets.yaml)
+# api:
+#   username: YOUR_USERNAME
+#   password: YOUR_PASSWORD
+#   url: www.fxcorporate.com/Hosts.jsp
+#   connection: Demo

@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260501-v5-10-2-PROPER-FIX
+ARG CACHE_BUST=20260504-FORCE-v5.10.2-REDEPLOY
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect

@@ -1,0 +1,43 @@
+{
+  "training": {
+    "train_metrics": {
+      "cv_scores_mean": 0.5230961298377029,
+      "cv_scores_std": 0.009342465385203322,
+      "train_accuracy": 0.5381375760411792,
+      "train_auc": 0.5471097339178519
+    },
+    "test_metrics": {
+      "directional_accuracy": 0.49754500818330605,
+      "auc": 0.500873959118267
+    },
+    "features_used": [
+      "hour_cos",
+      "price_sma_50_ratio",
+      "macd",
+      "vol_ratio_5_20",
+      "sma_10_50_cross",
+      "ema_5",
+      "sma_5",
+      "macd_signal",
+      "ema_10",
+      "sma_10"
+    ]
+  },
+  "signals": {
+    "total_predictions": 1833,
+    "signals_generated": 1232,
+    "signal_rate": 0.6721222040370977,
+    "low_confidence_signals": 1138,
+    "medium_confidence_signals": 94,
+    "high_confidence_signals": 0
+  },
+  "backtest": {
+    "total_trades": 1150,
+    "win_rate": 0.44,
+    "net_profit": -336.9700000000205,
+    "profit_factor": 0.7302621572943742,
+    "sharpe_ratio": -2.485883571084154,
+    "max_drawdown_pct": 0.03442500000006621,
+    "avg_risk_reward": 0.9294245638292035
+  }
+}
