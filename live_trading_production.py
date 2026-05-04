@@ -167,7 +167,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "5.10.5"  # NEAREST SWING FIX: Mean-reversion uses nearest swing level
+VERSION = "5.10.6"  # DUPLICATE LE FIX: Guard + cleanup for pending orders
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
