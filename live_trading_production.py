@@ -1,4 +1,5 @@
-#!
+#!/usr/bin/env python3
+"""
 LIVE TRADING - Hybrid Approach v5.10.2 (For Railway)
 
 Strategy v5.10.2 Changes (May 4, 2026):
