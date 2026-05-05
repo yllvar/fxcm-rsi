@@ -1,63 +1,79 @@
-# Quick Reference Card
+# Quick Reference — v5.9
 
-## Live Trading System v5.10.5 (Nearest Swing Fix)
+**One page. All you need to know.**
 
-### Signal Priority (first match wins)
-1. **Breakout** → Recent swing level + RSI 40/60 + DI crossover
-2. **Counter-trend** → Within 5 pips of recent swing level + RSI 40/60
-3. **Mean-reversion** → Within 35 pips of NEAREST swing level (no RSI)
+## Signals (priority order)
 
-### Entry Logic (LONG in uptrend +DI > -DI)
-- Breakout LONG: Price > swing_high AND RSI > 40
-- Counter-trend SHORT: Price within 5 pips of swing_high AND RSI < 60
-- Mean-reversion LONG: Price within 35 pips of NEAREST swing_low
+| # | Signal | Distance | RSI | Entry |
+|---|--------|----------|-----|-------|
+| 1 | Breakout | ≤ 15 pips past swing | 40/60 | Swing level |
+| 2 | Counter-trend | ≤ 5 pips from swing | 40/60 | Swing level |
+| 3 | Mean-reversion | ≤ 35 pips from swing | None | Swing level |
 
-### Entry Logic (SHORT in downtrend -DI > +DI)
-- Breakout SHORT: Price < swing_low AND RSI < 60
-- Counter-trend LONG: Price within 5 pips of swing_low AND RSI > 40
-- Mean-reversion SHORT: Price within 35 pips of NEAREST swing_high
+All three run in BOTH uptrend and downtrend.
 
-### Key Parameters
-| Parameter | Value |
-|-----------|-------|
-| TP | 20 pips |
-| SL | max(ATR_H1 * 1.5, 25 pips) |
+## Exit
+
+| Exit | Value |
+|------|-------|
+| TP | 20 pips fixed |
+| SL | max(ATR×1.5, 25) pips |
 | Trail activate | +15 pips |
 | Trail stop | +5 pips |
-| Entry distance | max 15 pips (breakout) |
-| Counter-trend | 5 pips |
-| Mean-reversion | 35 pips |
-| Check interval | 10 seconds |
+
+## Entry type
+
+LIMIT order at swing level (not market). Fills when price reaches the level.
+
+## Parameters
+
+| Parameter | Value |
+|-----------|-------|
+| TP | 20 |
+| SL min | 25 |
+| ATR mult | 1.5 |
+| Trail activate | +15 |
+| Trail stop | +5 |
+| Breakout max dist | 15 |
+| Counter-trend max | 5 |
+| Mean-reversion max | 35 |
+| Cooldown | 4 hours |
 | Max positions | 3 |
 
-### Swing Detection
-| Type | Method | Used For |
-|------|--------|----------|
-| Most recent | 3-bar peak (IsSwingHigh) | Breakout, Counter-trend |
-| Nearest | 1-bar peak (simple) | Mean-reversion |
+## Data
 
-### Crash Recovery
-- H4 swing > 200 pips away → switch to H1
-- H1 ALSO > 200 pips away → proxy (price ± 50 pips)
+| Timeframe | Used For |
+|-----------|----------|
+| H4 (240 min) | Swing points, ADX, DI |
+| H1 (60 min) | RSI, ATR |
 
-### Market Hours
-- Opens: Sunday 21:00 UTC
-- Closes: Friday 21:00 UTC
-- Saturday: CLOSED
+## Indicators
 
-### Deployment
-- Railway deployment: `5edb022b-55f7-409e-b30b-9cb68557267e`
-- VERSION constant at line 168
-- Log verification: `[HYBRID v5.10.5]`, `[NEAREST]`
+- ADX(14) on H4 — trend strength (logging only)
+- DI+(14) / DI-(14) on H4 — trend direction for signal branching
+- RSI(14) on H1 — breakout/counter-trend confirmation
+- ATR(14) on H1 — stop loss calculation
+- Swing points: 3-bar lookback on H4
 
-### Version History
-| Ver | Date | Feature |
-|-----|------|---------|
-| 5.10.5 | May 4 | Nearest swing fix |
-| 5.10.4 | May 3 | Market hours |
-| 5.10.2 | May 1 | KeyError fix |
-| 5.10.1 | May 1 | Crash recovery |
-| 5.10 | Apr 30 | Mean-reversion |
-| 5.9 | Apr 29 | Counter-trend |
-| 5.8 | Apr 29 | LIMIT orders |
-| 5.7 | Apr 23 | Entry distance=15 |
+## Railway
+
+```
+# Deploy
+railway up --detach
+
+# Check version
+railway logs | grep "HYBRID v5.9"
+
+# Check signals
+railway logs | grep "MEAN-REV"
+
+# Check errors
+railway logs | grep -i error
+```
+
+## Local Testing
+
+```
+python -m pytest tests/test_v59.py -v    # 57 tests
+python -m py_compile live_trading_production.py  # syntax
+```
