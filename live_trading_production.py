@@ -1,25 +1,8 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.10.5 - NEAREST SWING FIX
-
-Strategy v5.10.5 Changes (May 4, 2026):
-- MEAN-REVERSION FIX: Now uses NEAREST swing level, not most recent
-- FIXES: Missed signals when older swing level is closer to current price
-- VERSION string SINGLE SOURCE OF TRUTH - Now defined at line 165
-- Fixed cosmetic log strings - All log now says v5.10.2 consistently
-- Added STARTUP SANITY CHECKS - Verify pairs connect, test signal, log config
- LIMIT ENTRY FIX - Changed from LIMIT to LIMIT_ENTRY for proper execution
+LIVE TRADING - Hybrid Approach v5.8 (For Railway)
  
- Problem identified:
- - LIMIT order type was rejected without TradeID parameter
- - Changed to LIMIT_ENTRY which properly creates entry limit orders
- - Verified working in live trading April 29, 2026
-
- Additional fixes:
- - Removed dead code at line 787 (unreachable return in get_fibonacci_zone)
- - Added counter-trend signal logging for debugging
-
-Previous v5.8 Changes (April 28, 2026):
+Strategy v5.8 Changes (April 28, 2026):
  LIMIT ORDER AT SWING LEVEL - Fix entry price to be at swing level, not current price
  
  Problem identified:
@@ -102,7 +85,6 @@ import time
 import logging
 import signal
 import json
-import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -167,7 +149,6 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "5.10.7"  # MIN BREAKOUT FIX: Skip breakouts < ATR*0.2 or 5 pips minimum
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
@@ -216,8 +197,6 @@ PAIR_SESSION_MAP = {
 # - Median entry distance: 31.2 pips
 # NOTE: Reverted to 30 pips on April 23 - 40 pips filter was wrong direction
 MAX_ENTRY_DISTANCE_PIPS = 15  # v5.7: Reduced from 30 to filter late entries
-COUNTER_TREND_DISTANCE_PIPS = 5.0  # v5.9: Counter-trend signal within 5 pips of swing level
-MEAN_REVERSION_THRESHOLD = 35.0  # v5.10: Mean-reversion at support/resistance (support/resistance zones)
 
 # PULLBACK FILTER PARAMETERS (v3.6)
 # Entry at original level, but only if pullback happened in past 20 bars
@@ -293,32 +272,8 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info(f"HYBRID APPROACH v{VERSION} - Counter-trend + Mean-reversion Signals")
+        logger.info("HYBRID APPROACH v5.9 - COUNTER-TREND FIX (one-directional bug)")
         logger.info("="*60)
-        # IMMUTABLE FINGERPRINT - CANNOT BE FAKED
-        try:
-            import subprocess
-            git_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], 
-                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
-            git_commit_full = subprocess.check_output(['git', 'rev-parse', 'HEAD'], 
-                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
-            git_status = subprocess.check_output(['git', 'status', '--porcelain'], 
-                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
-            is_dirty = "DIRTY" if git_status else "CLEAN"
-        except:
-            git_commit = "UNKNOWN"
-            git_commit_full = "UNKNOWN"
-            is_dirty = "UNKNOWN"
-        
-        file_hash = hashlib.md5(open(__file__, 'rb').read()).hexdigest()[:8]
-        deploy_timestamp = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')
-        
-        logger.info(f"DEPLOYMENT FINGERPRINT:")
-        logger.info(f"  - Git Commit: {git_commit} ({is_dirty})")
-        logger.info(f"  - Git Full: {git_commit_full}")
-        logger.info(f"  - File MD5: {file_hash}")
-        logger.info(f"  - Deploy Time: {deploy_timestamp}")
-        logger.info(f"  - File: {os.path.basename(__file__)}")
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
         logger.info(f"Pairs: {PAIRS}")
@@ -330,10 +285,8 @@ class RSILiveTrader:
         logger.info(f"  - DI Validation: NaN/None checks implemented")
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
-        logger.info(f"  - Counter-trend: WITHIN {COUNTER_TREND_DISTANCE_PIPS} pips of swing level")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v{VERSION} - Counter-trend + Mean-reversion + Crash Recovery")
-        logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
+        logger.info(f"VERSION: v5.9 - FIXED one-directional bug | LIMIT order at swing level")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -546,39 +499,6 @@ class RSILiveTrader:
             return last_swing['High'] if swing_type == 'high' else last_swing['Low'], swings.index[-1]
         
         return None, None
-    
-    def get_nearest_swing(self, df, swing_type='high', current_price=None, lookback=20):
-        """Get the NEAREST swing high/low to current price.
-        Uses simple peak detection (lookback=1) to find ALL nearby levels,
-        not just the strict IsSwingHigh/IsSwingLow from calculate_swing_points(lookback=3).
-
-        This is used for mean-reversion which needs to detect broader support/resistance zones."""
-        if current_price is None:
-            return None, None
-        
-        recent = df.tail(lookback)
-        nearest_val = None
-        nearest_idx = None
-        min_dist = float('inf')
-        
-        col = 'High' if swing_type == 'high' else 'Low'
-        
-        for i in range(1, len(recent) - 1):
-            if swing_type == 'high':
-                is_peak = (recent[col].iloc[i] > recent[col].iloc[i-1] and
-                          recent[col].iloc[i] >= recent[col].iloc[i+1])
-            else:
-                is_peak = (recent[col].iloc[i] < recent[col].iloc[i-1] and
-                          recent[col].iloc[i] <= recent[col].iloc[i+1])
-            
-            if is_peak:
-                dist = abs(current_price - recent[col].iloc[i])
-                if dist < min_dist:
-                    min_dist = dist
-                    nearest_val = recent[col].iloc[i]
-                    nearest_idx = recent.index[i]
-        
-        return nearest_val, nearest_idx
     
     def calculate_atr(self, df, period=14):
         """Calculate ATR (Average True Range)"""
@@ -835,6 +755,8 @@ class RSILiveTrader:
                 return True, zone_type, fib_level, distance
         
         return False, None, None, float('inf')
+        
+        return support, resistance
     
     def calculate_pivot_points(self, d1_df):
         """
@@ -954,7 +876,7 @@ class RSILiveTrader:
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
         """
-        logger.info(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
+        logger.info(f"{instrument}: [HYBRID v5.5] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
@@ -974,7 +896,6 @@ class RSILiveTrader:
         
         df_h1 = self.calculate_rsi(df_h1, RSI_PERIOD)
         df_h1 = self.calculate_atr(df_h1, ATR_PERIOD)
-        df_h1 = self.calculate_swing_points(df_h1, lookback=3)
         
         # Get current H1 ATR for SL calculation (v5.4)
         h1_atr = df_h1['ATR'].iloc[-1] if 'ATR' in df_h1.columns and not pd.isna(df_h1['ATR'].iloc[-1]) else 0
@@ -1035,72 +956,16 @@ class RSILiveTrader:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
             return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips
         
-        # Get recent swing points from H4 (default)
+        # Get recent swing points
         swing_high, swing_high_idx = self.get_recent_swing(df_h4, swing_type='high')
         swing_low, swing_low_idx = self.get_recent_swing(df_h4, swing_type='low')
         
-        # v5.10.1: CRASH RECOVERY - If price moved >200 pips from H4 swing, use H1 levels
-        crash_threshold = 200  # pips
-        use_h1_swing = False
-        proxy_swing = False
-        
-        if swing_high is not None and swing_low is not None:
-            dist_to_high = abs(current_price - swing_high) / pip_mult
-            dist_to_low = abs(current_price - swing_low) / pip_mult
-            
-            if dist_to_high > crash_threshold or dist_to_low > crash_threshold:
-                logger.info(f"{instrument}: [CRASH MODE] Price {current_price:.5f} is {max(dist_to_high, dist_to_low):.1f} pips from H4 swing - trying H1")
-                # Use H1 swing levels (more responsive to crashes)
-                h1_high, h1_high_idx = self.get_recent_swing(df_h1, swing_type='high')
-                h1_low, h1_low_idx = self.get_recent_swing(df_h1, swing_type='low')
-                
-                # v5.10.2: If H1 is ALSO stale (>200 pips), use current price as proxy
-                if h1_high is not None and h1_low is not None:
-                    h1_dist_high = abs(current_price - h1_high) / pip_mult
-                    h1_dist_low = abs(current_price - h1_low) / pip_mult
-                    
-                    if h1_dist_high > crash_threshold or h1_dist_low > crash_threshold:
-                        logger.info(f"{instrument}: [CRASH MODE] H1 levels ALSO stale (high={h1_dist_high:.1f}, low={h1_dist_low:.1f} pips) - using proxy")
-                        # Use current price ± 50 pips as proxy swing levels
-                        swing_high = current_price + (50.0 * pip_mult)
-                        swing_low = current_price - (50.0 * pip_mult)
-                        proxy_swing = True
-                        use_h1_swing = True
-                    else:
-                        swing_high, swing_low = h1_high, h1_low
-                        use_h1_swing = True
-                else:
-                    # H1 returned None - use proxy
-                    logger.info(f"{instrument}: [CRASH MODE] H1 levels None - using proxy")
-                    swing_high = current_price + (50.0 * pip_mult)
-                    swing_low = current_price - (50.0 * pip_mult)
-                    proxy_swing = True
-                    use_h1_swing = True
-        
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
-            return None, rsi_value, 'NO_SWING', adx_value, None, None
+            return None, rsi_value, 'NO_SWING', adx_value, None, None, sl_pips
         
-        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')})")
-        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')} swing)")
-        
-        # Mean-reversion uses NEAREST swing level, not most recent
-        nearest_swing_high, nearest_sh_idx = self.get_nearest_swing(df_h4, 'high', current_price)
-        nearest_swing_low, nearest_sl_idx = self.get_nearest_swing(df_h4, 'low', current_price)
-        # Fallback to recent swing if nearest fails
-        if nearest_swing_high is None:
-            nearest_swing_high = swing_high
-        if nearest_swing_low is None:
-            nearest_swing_low = swing_low
-        if nearest_swing_high != swing_high:
-            logger.info(f"{instrument}: [NEAREST] Mean-reversion will target nearest swing_high {nearest_swing_high:.5f} instead of recent {swing_high:.5f}")
-        if nearest_swing_low != swing_low:
-            logger.info(f"{instrument}: [NEAREST] Mean-reversion will target nearest swing_low {nearest_swing_low:.5f} instead of recent {swing_low:.5f}")
-        
-        # v5.10.1: CRASH RECOVERY - If >200 pips from H4, use H1 and relax thresholds
-        crash_mode = use_h1_swing  # Already using H1 because of crash
-        if crash_mode:
-            logger.info(f"{instrument}: [CRASH MODE] Using H1 swing levels for recovery (>{crash_threshold} pips from H4)")
+        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f}")
+        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f}")
         
         # Determine regime (for logging only, not used for signal)
         if adx_value >= ADX_STRONG_TREND:
@@ -1110,128 +975,88 @@ class RSILiveTrader:
         else:
             regime = 'TRANSITION'
         
-        # Dynamic mean-reversion threshold based on ADX trend strength.
-        # Range: use full MEAN_REVERSION_THRESHOLD (35 pips).
-        # Strong trend: very tight (10 pips) - only catch extremely close levels.
-        # In strong trends, 30+ pip pullbacks are unlikely; orders would never fill.
-        if crash_mode:
-            mr_threshold = 50.0
-        elif adx_value <= ADX_RANGE:
-            mr_threshold = MEAN_REVERSION_THRESHOLD  # 35 pips
-        elif adx_value >= ADX_STRONG_TREND:
-            mr_threshold = 10.0
-        else:
-            ratio = (adx_value - ADX_RANGE) / (ADX_STRONG_TREND - ADX_RANGE)
-            mr_threshold = MEAN_REVERSION_THRESHOLD - (MEAN_REVERSION_THRESHOLD - 10) * ratio
-        
-        # Minimum breakout distance to filter out false breakouts in low volume.
-        # A 2-3 pip breakout is often noise, especially in range/low-volume conditions.
-        # Use dynamic minimum based on ATR: at least ATR_pips * 0.2, floor 5 pips.
-        if h1_atr > 0:
-            min_breakout_pips = max((h1_atr / pip_mult) * 0.2, 5.0)
-        else:
-            min_breakout_pips = 5.0
-        
-        logger.info(f"{instrument}: [MR THRESHOLD] ADX={adx_value:.1f} regime={regime} mr_threshold={mr_threshold:.1f} pips")
-        
         signal = None
         entry_level = None
         level_type = None
-        entry_distance = 999  # Initialize
         
         # HYBRID APPROACH: Price action trigger + RSI confirmation + DI trend filter
         # v5.1/v5.3: Added entry distance filter to prevent late entries
         # v5.9: Fixed one-directional bug - added counter-trend signals at swing levels
-        # v5.10: Added mean-reversion signals at support/resistance (no RSI required)
         
-        # ==========================================
-        # LONG SIGNALS
-        # ==========================================
-        if plus_di > minus_di:  # Uptrend
-            # --- BREAKOUT LONG: Price breaks above swing_high ---
-            if current_price > swing_high:
+        # LONG SIGNAL:
+        # 1. Trend filter: DI+ > DI- (uptrend)
+        # 2. Price trigger: Price breaks above swing high
+        # 3. Entry distance: Price within 30 pips of swing high (v5.1/v5.3)
+        # 4. RSI confirmation: RSI > 40 (momentum confirmed)
+        # COUNTER-TREND DISTANCE: How close to swing level to trigger counter-trend signal
+        COUNTER_TREND_DISTANCE_PIPS = 5.0  # 5 pips from swing level
+        
+        if plus_di > minus_di:  # Trend filter
+            if current_price > swing_high:  # Price trigger
+                # Calculate entry distance (v5.1/v5.3)
+                # NOTE: Use abs() to get positive distance for both LONG and SHORT
+                # Bug fix April 23, 2026: Was (current_price - swing_high) which gave negative for LONG
                 entry_distance = abs(current_price - swing_high) / pip_mult
+                
+                # v5.7: Log entry distance for ALL signals (not just filtered)
                 logger.info(f"{instrument}: [ENTRY_DIST] LONG: price={current_price:.5f}, swing_high={swing_high:.5f}, distance={entry_distance:.1f} pips")
                 
-                # v5.10.1: Relax threshold in crash mode
-                max_dist = 50.0 if crash_mode else MAX_ENTRY_DISTANCE_PIPS
-                if entry_distance > max_dist:
-                    logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {max_dist} pips){' [CRASH MODE]' if crash_mode else ''}")
-                elif entry_distance < min_breakout_pips:
-                    logger.info(f"{instrument}: [SKIP] Breakout too small ({entry_distance:.1f} < {min_breakout_pips:.1f} pips) - possible false breakout")
-                elif rsi_value > 40:  # RSI confirmation for breakout
+                # Check entry distance filter (v5.7: was 30, now 15 pips)
+                if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
+                    logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
+                elif rsi_value > 40:  # RSI confirmation
                     signal = 'LONG'
                     entry_level = swing_high
                     level_type = 'SWING_HIGH_BREAK'
                     logger.info(f"{instrument}: [HYBRID LONG] Price broke swing high {swing_high:.5f} ({entry_distance:.1f} pips), RSI={rsi_value:.1f} > 40, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
                 else:
                     logger.info(f"{instrument}: [HYBRID SKIP] LONG - RSI={rsi_value:.1f} not > 40")
+            else:
+                logger.info(f"{instrument}: [HYBRID SKIP] LONG - Price {current_price:.5f} not > swing high {swing_high:.5f}")
             
-            # --- COUNTER-TREND SHORT: Price near swing_high (resistance rejection) ---
-            if signal is None:  # Only if no breakout signal
-                distance_to_swing_high = abs(current_price - swing_high) / pip_mult
-                logger.info(f"{instrument}: [COUNTER_CHECK] dist_to_high={distance_to_swing_high:.1f}pips, RSI={rsi_value:.1f}, threshold={COUNTER_TREND_DISTANCE_PIPS}")
-                if distance_to_swing_high <= COUNTER_TREND_DISTANCE_PIPS and rsi_value < 60:
-                    signal = 'SHORT'
-                    entry_level = swing_high
-                    level_type = 'SWING_HIGH_REJECTION'
-                    logger.info(f"{instrument}: [HYBRID COUNTER-TREND SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), RSI={rsi_value:.1f} < 60, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
-            
-            # --- MEAN-REVERSION LONG: Price near swing_low (support bounce) ---
-            if signal is None:  # Only if no other signal
-                distance_to_swing_low = abs(current_price - nearest_swing_low) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={mr_threshold:.1f} ({regime}, {'CRASH' if crash_mode else 'ADX=' + str(adx_value)})")
-                if distance_to_swing_low <= mr_threshold:
-                    signal = 'LONG'
-                    entry_level = nearest_swing_low
-                    level_type = 'SWING_LOW_BOUNCE'
-                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {nearest_swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
+            # ✅ v5.9 FIX: COUNTER-TREND SHORT SIGNAL (rejection at resistance)
+            distance_to_swing_high = abs(current_price - swing_high) / pip_mult
+            if distance_to_swing_high <= COUNTER_TREND_DISTANCE_PIPS and rsi_value < 60:
+                signal = 'SHORT'
+                entry_level = swing_high
+                level_type = 'SWING_HIGH_REJECTION'
+                logger.info(f"{instrument}: [HYBRID COUNTER-TREND SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), RSI={rsi_value:.1f} < 60, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
         
-        # ==========================================
-        # SHORT SIGNALS  
-        # ==========================================
-        elif minus_di > plus_di:  # Downtrend
-            # --- BREAKOUT SHORT: Price breaks below swing_low ---
-            if current_price < swing_low:
+        # SHORT SIGNAL:
+        # 1. Trend filter: DI- > DI+ (downtrend)
+        # 2. Price trigger: Price breaks below swing low
+        # 3. Entry distance: Price within 30 pips of swing low (v5.1/v5.3)
+        # 4. RSI confirmation: RSI < 60 (momentum confirmed)
+        elif minus_di > plus_di:  # Trend filter
+            if current_price < swing_low:  # Price trigger
+                # Calculate entry distance (v5.1/v5.3)
+                # NOTE: Use abs() to get positive distance for both LONG and SHORT
+                # Bug fix April 23, 2026: Was (swing_low - current_price) which gave negative for SHORT
                 entry_distance = abs(swing_low - current_price) / pip_mult
+                
+                # v5.7: Log entry distance for ALL signals (not just filtered)
                 logger.info(f"{instrument}: [ENTRY_DIST] SHORT: price={current_price:.5f}, swing_low={swing_low:.5f}, distance={entry_distance:.1f} pips")
                 
-                # v5.10.1: Relax threshold in crash mode
-                max_dist = 50.0 if crash_mode else MAX_ENTRY_DISTANCE_PIPS
-                if entry_distance > max_dist:
-                    logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {max_dist} pips){' [CRASH MODE]' if crash_mode else ''}")
-                elif entry_distance < min_breakout_pips:
-                    logger.info(f"{instrument}: [SKIP] Breakout too small ({entry_distance:.1f} < {min_breakout_pips:.1f} pips) - possible false breakout")
-                elif rsi_value < 60:  # RSI confirmation for breakout
+                # Check entry distance filter (v5.7: was 30, now 15 pips)
+                if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
+                    logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
+                elif rsi_value < 60:  # RSI confirmation
                     signal = 'SHORT'
                     entry_level = swing_low
                     level_type = 'SWING_LOW_BREAK'
                     logger.info(f"{instrument}: [HYBRID SHORT] Price broke swing low {swing_low:.5f} ({entry_distance:.1f} pips), RSI={rsi_value:.1f} < 60, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
                 else:
                     logger.info(f"{instrument}: [HYBRID SKIP] SHORT - RSI={rsi_value:.1f} not < 60")
+            else:
+                logger.info(f"{instrument}: [HYBRID SKIP] SHORT - Price {current_price:.5f} not < swing low {swing_low:.5f}")
             
-            # --- COUNTER-TREND LONG: Price near swing_low (support bounce) ---
-            if signal is None:
-                distance_to_swing_low = abs(current_price - swing_low) / pip_mult
-                logger.info(f"{instrument}: [COUNTER_CHECK] dist_to_low={distance_to_swing_low:.1f}pips, RSI={rsi_value:.1f}, threshold={COUNTER_TREND_DISTANCE_PIPS}")
-                if distance_to_swing_low <= COUNTER_TREND_DISTANCE_PIPS and rsi_value > 40:
-                    signal = 'LONG'
-                    entry_level = swing_low
-                    level_type = 'SWING_LOW_BOUNCE'
-                    logger.info(f"{instrument}: [HYBRID COUNTER-TREND LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), RSI={rsi_value:.1f} > 40, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
-            
-            # --- MEAN-REVERSION SHORT: Price near swing_high (resistance rejection) ---
-            if signal is None:  # Only if no other signal
-                distance_to_swing_high = abs(current_price - nearest_swing_high) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={mr_threshold:.1f} ({regime}, {'CRASH' if crash_mode else 'ADX=' + str(adx_value)})")
-                if distance_to_swing_high <= mr_threshold:
-                    signal = 'SHORT'
-                    entry_level = nearest_swing_high
-                    level_type = 'SWING_HIGH_REJECTION'
-                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {nearest_swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}{' [CRASH MODE]' if crash_mode else ''}")
-        
-        else:
-            logger.info(f"{instrument}: [HYBRID SKIP] - No clear trend direction (+DI={plus_di:.1f}, -DI={minus_di:.1f})")
+            # ✅ v5.9 FIX: COUNTER-TREND LONG SIGNAL (bounce at support)
+            distance_to_swing_low = abs(current_price - swing_low) / pip_mult
+            if distance_to_swing_low <= COUNTER_TREND_DISTANCE_PIPS and rsi_value > 40:
+                signal = 'LONG'
+                entry_level = swing_low
+                level_type = 'SWING_LOW_BOUNCE'
+                logger.info(f"{instrument}: [HYBRID COUNTER-TREND LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), RSI={rsi_value:.1f} > 40, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
         
         if signal:
             logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | SL={sl_pips:.1f} pips (ATR)")
@@ -1396,7 +1221,7 @@ class RSILiveTrader:
             
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,
-                order_type=fxcorepy.Constants.Orders.LIMIT_ENTRY,
+                order_type=fxcorepy.Constants.Orders.LIMIT,
                 OFFER_ID=offer.offer_id,
                 ACCOUNT_ID=account.account_id,
                 BUY_SELL=buy_sell,
@@ -1443,96 +1268,6 @@ class RSILiveTrader:
                 import traceback
                 traceback.print_exc()
             return None
-    
-    def _get_pending_le_for_pair(self, instrument, entry_price):
-        """Check if a pending LE order already exists for this pair at this price.
-        Returns: list of order_ids for existing LEs, or empty list if none."""
-        try:
-            offer = self.get_offer(instrument)
-            if offer is None:
-                return []
-            
-            orders_table = self.fx.get_table(ForexConnect.ORDERS)
-            existing = []
-            for i in range(orders_table.size):
-                o = orders_table.get_row(i)
-                if (o['offer_id'] == offer.offer_id and 
-                    o['type'] == 'LE' and 
-                    abs(o['rate'] - entry_price) / 0.0001 < 0.1):
-                    existing.append(o['order_id'])
-            return existing
-        except Exception as e:
-            logger.warning(f"Error checking pending orders: {e}")
-            return []
-    
-    def _cancel_pending_order(self, order_id):
-        """Cancel a single pending order by ID using DELETE_ORDER command."""
-        try:
-            accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
-            if accounts_table.size == 0:
-                logger.error("No account found for cancelling order")
-                return False
-            
-            account = accounts_table.get_row(0)
-            
-            # Delete the order directly by ID
-            request = self.fx.create_order_request(
-                command=fxcorepy.Constants.Commands.DELETE_ORDER,
-                order_type=fxcorepy.Constants.Orders.LIMIT_ENTRY,
-                ACCOUNT_ID=account.account_id,
-                ORDER_ID=str(order_id),
-                TIME_IN_FORCE=fxcorepy.Constants.TIF.IOC,
-            )
-            response = self.fx.send_request(request)
-            logger.info(f"Cancelled order {order_id}")
-            return True
-        except Exception as e:
-            logger.warning(f"Error cancelling order {order_id}: {e}")
-            return False
-    
-    def _cleanup_duplicate_orders(self):
-        """On startup, cancel duplicate pending LE orders (same pair, same entry level)."""
-        try:
-            orders_table = self.fx.get_table(ForexConnect.ORDERS)
-            if orders_table.size == 0:
-                logger.info("No pending orders to clean up")
-                return
-            
-            logger.info(f"Checking {orders_table.size} pending orders for duplicates...")
-            
-            # Group LE orders by (offer_id, rate)
-            order_groups = {}
-            for i in range(orders_table.size):
-                o = orders_table.get_row(i)
-                if o['type'] == 'LE':
-                    key = (o['offer_id'], round(o['rate'], 5))
-                    if key not in order_groups:
-                        order_groups[key] = []
-                    order_groups[key].append({
-                        'order_id': o['order_id'],
-                        'rate': o['rate'],
-                        'offer_id': o['offer_id'],
-                        'buy_sell': o['buy_sell'],
-                        'amount': o['amount'],
-                    })
-            
-            total_cancelled = 0
-            for key, orders in order_groups.items():
-                if len(orders) > 1:
-                    kept = orders[0]
-                    for dup in orders[1:]:
-                        logger.info(f"  Duplicate LE: {dup['order_id']} (offer={dup['offer_id']}, "
-                                   f"rate={dup['rate']:.5f}) - keeping {kept['order_id']}")
-                        if self._cancel_pending_order(dup['order_id']):
-                            total_cancelled += 1
-            
-            if total_cancelled == 0:
-                logger.info("No duplicate orders found - system is clean")
-            else:
-                logger.info(f"Cleaned up {total_cancelled} duplicate order(s)")
-                
-        except Exception as e:
-            logger.error(f"Error cleaning up duplicate orders: {e}")
     
     def check_signals(self):
         """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY with SESSION FILTER"""
@@ -1619,14 +1354,6 @@ class RSILiveTrader:
             logger.info(f"Regime: {regime}, ADX: {adx:.1f}, RSI: {rsi_str}, Level: {level_str}")
             logger.info(f"Session: {current_session} (UTC {current_hour:02d}:00)")
             logger.info(f"{'='*60}")
-            
-            # Guard: Skip if a pending LE already exists at this entry level
-            existing_les = self._get_pending_le_for_pair(instrument, entry_level)
-            if existing_les:
-                logger.info(f"{instrument}: Pending LE already exists at {entry_level:.5f} "
-                          f"(order_id={existing_les[0]}), skipping duplicate")
-                results.append({'instrument': instrument, 'status': 'duplicate_le'})
-                continue
             
             order_id = self.place_order(instrument, signal, entry_level, sl_pips=sl_pips)
             
@@ -1958,57 +1685,6 @@ class RSILiveTrader:
         if not self.connect():
             logger.error("Failed to connect, exiting")
             return
-        
-        # ==========================================
-        # STARTUP SANITY CHECKS
-        # ==========================================
-        logger.info("="*60)
-        logger.info("RUNNING STARTUP SANITY CHECKS...")
-        logger.info("="*60)
-        
-        # Check 1: Verify all pairs can connect
-        logger.info("[CHECK 1] Verifying all pairs can fetch offers...")
-        for pair in PAIRS:
-            offer = self.get_offer(pair)
-            if offer is None:
-                logger.error(f"[FAIL] Cannot fetch offer for {pair}")
-            else:
-                logger.info(f"[PASS] {pair}: Bid={offer.bid:.5f}, Ask={offer.ask:.5f}")
-        
-        # Check 2: Run test signal for EUR/JPY
-        logger.info("[CHECK 2] Running test signal check on EUR/JPY...")
-        try:
-            test_signal, test_rsi, test_regime, test_adx, test_entry, test_level, test_indicators = self.get_adaptive_signal('EUR/JPY')
-            if test_signal is not None:
-                logger.info(f"[PASS] Test signal: {test_signal} at {test_entry}")
-            else:
-                logger.info(f"[INFO] No signal (normal - waiting for setup)")
-            logger.info(f"[PASS] Signal function executed successfully")
-        except Exception as e:
-            logger.error(f"[FAIL] Signal check failed: {e}")
-        
-        # Check 3: Log all config values
-        logger.info("="*60)
-        logger.info("[CHECK 3] Configuration Values:")
-        logger.info(f"  VERSION: v{VERSION}")
-        logger.info(f"  PAIRS: {PAIRS}")
-        logger.info(f"  CHECK_INTERVAL: {CHECK_INTERVAL}s")
-        logger.info(f"  TP_PIPS: {TP_PIPS}")
-        logger.info(f"  MIN_SL_PIPS: {MIN_SL_PIPS}")
-        logger.info(f"  ATR_SL_MULTIPLIER: {ATR_SL_MULTIPLIER}")
-        logger.info(f"  TRAIL_ACTIVATE_PIPS: {TRAIL_ACTIVATE_PIPS}")
-        logger.info(f"  TRAIL_STOP_PIPS: {TRAIL_STOP_PIPS}")
-        logger.info(f"  MAX_ENTRY_DISTANCE_PIPS: {MAX_ENTRY_DISTANCE_PIPS}")
-        logger.info(f"  COUNTER_TREND_DISTANCE_PIPS: {COUNTER_TREND_DISTANCE_PIPS}")
-        logger.info(f"  MEAN_REVERSION_THRESHOLD: {MEAN_REVERSION_THRESHOLD}")
-        logger.info(f"  ADX_STRONG_TREND: {ADX_STRONG_TREND}")
-        logger.info(f"  ADX_RANGE: {ADX_RANGE}")
-        logger.info("="*60)
-        logger.info("SANITY CHECKS COMPLETE - Starting main loop")
-        logger.info("="*60)
-        
-        # Clean up duplicate pending orders from previous deployments
-        self._cleanup_duplicate_orders()
         
         logger.info("Starting main trading loop")
         
