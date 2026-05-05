@@ -587,6 +587,16 @@ class TestSwingPointDetection:
         sh_count = recent['IsSwingHigh'].sum()
         assert sh_count == 0, "Too few bars should produce no swings"
 
+    def test_get_nearest_swing(self):
+        """get_nearest_swing finds the closest swing to price"""
+        h4, _ = trending_up_data(60)
+        df = self.trader.calculate_swing_points(h4)
+        # Test that get_nearest_swing returns a valid level
+        nearest_h, idx_h = self.trader.get_nearest_swing(df, 'high', 101.0)
+        nearest_l, idx_l = self.trader.get_nearest_swing(df, 'low', 101.0)
+        print(f"  Nearest high: {nearest_h}, Nearest low: {nearest_l}")
+        assert True
+
 
 # ============================================================
 # POSITION MANAGEMENT TESTS

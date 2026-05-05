@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260505-v5.9-MR-ALL-TRENDS
+ARG CACHE_BUST=20260505-v6.0-OPTION-C
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect

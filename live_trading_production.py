@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v{VERSION}
+LIVE TRADING - v{VERSION}
 
-Signal types (priority order):
-1. Breakout — price breaks swing level + RSI 40/60 + DI trend filter
-2. Counter-trend — within 5 pips of swing level + RSI 40/60
-3. Mean-reversion — within 35 pips of swing level (no RSI required)
+Signal logic:
+- Find NEAREST swing_high and swing_low levels
+- SHORT if distance ≤ 35 (tight 5 + RSI for counter-trend)
+- LONG if distance ≤ 35 (tight 5 + RSI for counter-trend)
+- Independent LONG/SHORT checks — closest distance wins
+- No DI filter, no breakout logic, no trend branching (per investigation)
 
 Exit: TP=20, SL=max(ATR×1.5, 25), Trail at +15/+5
 Entry: LIMIT order at swing level
@@ -83,7 +85,7 @@ SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
-VERSION = "5.9"  # Single source of truth for version string
+VERSION = "6.0"  # Option C: nearest swing + independent checks. No DI/branching.
 SCALE_OUT_PIPS = 20  # Match TP
 TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -207,7 +209,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info(f"HYBRID APPROACH v{VERSION} - Counter-trend Signals")
+        logger.info(f"HYBRID APPROACH v{VERSION} - Nearest Swing + Independent Checks")
         logger.info("="*60)
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
@@ -221,7 +223,7 @@ class RSILiveTrader:
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v{VERSION} - Breakout + Counter-trend + Mean-reversion")
+        logger.info(f"VERSION: v{VERSION} - Nearest Swing (no DI/no breakout/independent checks)")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -434,6 +436,35 @@ class RSILiveTrader:
             return last_swing['High'] if swing_type == 'high' else last_swing['Low'], swings.index[-1]
         
         return None, None
+    
+    def get_nearest_swing(self, df, swing_type='high', current_price=None, lookback=20):
+        """Get the NEAREST swing high/low to current price using simple peak detection.
+        Unlike get_recent_swing (most recent), this finds the closest one."""
+        if current_price is None:
+            return None, None
+        
+        recent = df.tail(lookback)
+        col = 'High' if swing_type == 'high' else 'Low'
+        nearest_val = None
+        nearest_idx = None
+        min_dist = float('inf')
+        
+        for i in range(1, len(recent) - 1):
+            if swing_type == 'high':
+                is_peak = (recent[col].iloc[i] > recent[col].iloc[i-1] and
+                          recent[col].iloc[i] >= recent[col].iloc[i+1])
+            else:
+                is_peak = (recent[col].iloc[i] < recent[col].iloc[i-1] and
+                          recent[col].iloc[i] <= recent[col].iloc[i+1])
+            
+            if is_peak:
+                dist = abs(current_price - recent[col].iloc[i])
+                if dist < min_dist:
+                    min_dist = dist
+                    nearest_val = recent[col].iloc[i]
+                    nearest_idx = recent.index[i]
+        
+        return nearest_val, nearest_idx
     
     def calculate_atr(self, df, period=14):
         """Calculate ATR (Average True Range)"""
@@ -914,122 +945,71 @@ class RSILiveTrader:
         entry_level = None
         level_type = None
         
-        # HYBRID APPROACH: Price action trigger + RSI confirmation + DI trend filter
-        # Added entry distance filter to prevent late entries
-        # Counter-trend signals at swing levels
+        # SIGNAL LOGIC: Find nearest swing levels, independent LONG/SHORT checks
+        # Priority: closest distance to fill wins
         
-        # LONG SIGNAL:
-        # 1. Trend filter: DI+ > DI- (uptrend)
-        # 2. Price trigger: Price breaks above swing high
-         # 3. Entry distance: Price within 30 pips of swing high
-         # 4. RSI confirmation: RSI > 40 (momentum confirmed)
+        # Get nearest swing levels (simple peak detection)
+        nearest_high, _ = self.get_nearest_swing(df_h4, 'high', current_price)
+        nearest_low, _ = self.get_nearest_swing(df_h4, 'low', current_price)
         
-        if plus_di > minus_di:  # Trend filter
-            if current_price > swing_high:  # Price trigger
-                # Calculate entry distance
-                # NOTE: Use abs() to get positive distance for both LONG and SHORT
-                # Bug fix April 23, 2026: Was (current_price - swing_high) which gave negative for LONG
-                entry_distance = abs(current_price - swing_high) / pip_mult
-                
-                # Log entry distance for ALL signals
-                logger.info(f"{instrument}: [ENTRY_DIST] LONG: price={current_price:.5f}, swing_high={swing_high:.5f}, distance={entry_distance:.1f} pips")
-                
-                # Check entry distance filter
-                if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
-                    logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
-                elif rsi_value > 40:  # RSI confirmation
-                    signal = 'LONG'
-                    entry_level = swing_high
-                    level_type = 'SWING_HIGH_BREAK'
-                    logger.info(f"{instrument}: [HYBRID LONG] Price broke swing high {swing_high:.5f} ({entry_distance:.1f} pips), RSI={rsi_value:.1f} > 40, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
-                else:
-                    logger.info(f"{instrument}: [HYBRID SKIP] LONG - RSI={rsi_value:.1f} not > 40")
-            else:
-                logger.info(f"{instrument}: [HYBRID SKIP] LONG - Price {current_price:.5f} not > swing high {swing_high:.5f}")
+        if nearest_high:
+            logger.info(f"{instrument}: [SWING] Nearest_high={nearest_high:.5f}, dist={abs(current_price-nearest_high)/pip_mult:.1f}pips")
+        if nearest_low:
+            logger.info(f"{instrument}: [SWING] Nearest_low={nearest_low:.5f}, dist={abs(current_price-nearest_low)/pip_mult:.1f}pips")
+        
+        best_dist = 999
+        best_type = None
+        
+        # Check SHORT at swing_high (resistance rejection)
+        if nearest_high is not None:
+            dist_to_high = abs(current_price - nearest_high) / pip_mult
             
-            # COUNTER-TREND SHORT SIGNAL (rejection at resistance)
-            distance_to_swing_high = abs(current_price - swing_high) / pip_mult
-            if distance_to_swing_high <= COUNTER_TREND_DISTANCE_PIPS and rsi_value < 60:
-                signal = 'SHORT'
-                entry_level = swing_high
-                level_type = 'SWING_HIGH_REJECTION'
-                logger.info(f"{instrument}: [HYBRID COUNTER-TREND SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), RSI={rsi_value:.1f} < 60, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
-            
-            # MEAN-REVERSION LONG: Price near swing_low (support bounce)
-            if signal is None:
-                distance_to_swing_low = abs(current_price - swing_low) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
-                if distance_to_swing_low <= MEAN_REVERSION_THRESHOLD:
-                    signal = 'LONG'
-                    entry_level = swing_low
-                    level_type = 'SWING_LOW_BOUNCE'
-                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
-            
-            # MEAN-REVERSION SHORT: Price near swing_high (resistance rejection)
-            if signal is None:
-                distance_to_swing_high = abs(current_price - swing_high) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
-                if distance_to_swing_high <= MEAN_REVERSION_THRESHOLD:
+            # Counter-trend SHORT (tight entry + RSI)
+            if dist_to_high <= COUNTER_TREND_DISTANCE_PIPS and rsi_value < 60:
+                if dist_to_high < best_dist:
                     signal = 'SHORT'
-                    entry_level = swing_high
+                    entry_level = nearest_high
                     level_type = 'SWING_HIGH_REJECTION'
-                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
-        
-        # SHORT SIGNAL:
-        # 1. Trend filter: DI- > DI+ (downtrend)
-        # 2. Price trigger: Price breaks below swing low
-        # 3. Entry distance: Price within 30 pips of swing low
-        # 4. RSI confirmation: RSI < 60 (momentum confirmed)
-        elif minus_di > plus_di:  # Trend filter
-            if current_price < swing_low:  # Price trigger
-                # Calculate entry distance
-                # NOTE: Use abs() to get positive distance for both LONG and SHORT
-                # Bug fix April 23, 2026: Was (swing_low - current_price) which gave negative for SHORT
-                entry_distance = abs(swing_low - current_price) / pip_mult
-                
-                # Log entry distance for ALL signals
-                logger.info(f"{instrument}: [ENTRY_DIST] SHORT: price={current_price:.5f}, swing_low={swing_low:.5f}, distance={entry_distance:.1f} pips")
-                
-                # Check entry distance filter
-                if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
-                    logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
-                elif rsi_value < 60:  # RSI confirmation
-                    signal = 'SHORT'
-                    entry_level = swing_low
-                    level_type = 'SWING_LOW_BREAK'
-                    logger.info(f"{instrument}: [HYBRID SHORT] Price broke swing low {swing_low:.5f} ({entry_distance:.1f} pips), RSI={rsi_value:.1f} < 60, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
-                else:
-                    logger.info(f"{instrument}: [HYBRID SKIP] SHORT - RSI={rsi_value:.1f} not < 60")
-            else:
-                logger.info(f"{instrument}: [HYBRID SKIP] SHORT - Price {current_price:.5f} not < swing low {swing_low:.5f}")
+                    best_dist = dist_to_high
+                    best_type = 'COUNTER_TREND_SHORT'
+                    logger.info(f"{instrument}: [SIGNAL] Counter-trend SHORT at {nearest_high:.5f} ({dist_to_high:.1f}pips, RSI={rsi_value:.1f} < 60)")
             
-            # COUNTER-TREND LONG SIGNAL (bounce at support)
-            distance_to_swing_low = abs(current_price - swing_low) / pip_mult
-            if distance_to_swing_low <= COUNTER_TREND_DISTANCE_PIPS and rsi_value > 40:
-                signal = 'LONG'
-                entry_level = swing_low
-                level_type = 'SWING_LOW_BOUNCE'
-                logger.info(f"{instrument}: [HYBRID COUNTER-TREND LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), RSI={rsi_value:.1f} > 40, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
-            
-            # MEAN-REVERSION SHORT: Price near swing_high (resistance rejection)
-            if signal is None:
-                distance_to_swing_high = abs(current_price - swing_high) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
-                if distance_to_swing_high <= MEAN_REVERSION_THRESHOLD:
+            # Mean-reversion SHORT (wider entry, no RSI) — only if CT didn't fire
+            if signal is None and dist_to_high <= MEAN_REVERSION_THRESHOLD:
+                if dist_to_high < best_dist:
                     signal = 'SHORT'
-                    entry_level = swing_high
+                    entry_level = nearest_high
                     level_type = 'SWING_HIGH_REJECTION'
-                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
+                    best_dist = dist_to_high
+                    best_type = 'MEAN_REV_SHORT'
+                    logger.info(f"{instrument}: [SIGNAL] Mean-reversion SHORT at {nearest_high:.5f} ({dist_to_high:.1f}pips, no RSI)")
+        
+        # Check LONG at swing_low (support bounce) — INDEPENDENT
+        if nearest_low is not None:
+            dist_to_low = abs(current_price - nearest_low) / pip_mult
             
-            # MEAN-REVERSION LONG: Price near swing_low (support bounce)
-            if signal is None:
-                distance_to_swing_low = abs(current_price - swing_low) / pip_mult
-                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
-                if distance_to_swing_low <= MEAN_REVERSION_THRESHOLD:
+            # Counter-trend LONG (tight entry + RSI)
+            if dist_to_low <= COUNTER_TREND_DISTANCE_PIPS and rsi_value > 40:
+                if dist_to_low < best_dist:
                     signal = 'LONG'
-                    entry_level = swing_low
+                    entry_level = nearest_low
                     level_type = 'SWING_LOW_BOUNCE'
-                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
+                    best_dist = dist_to_low
+                    best_type = 'COUNTER_TREND_LONG'
+                    logger.info(f"{instrument}: [SIGNAL] Counter-trend LONG at {nearest_low:.5f} ({dist_to_low:.1f}pips, RSI={rsi_value:.1f} > 40)")
+            
+            # Mean-reversion LONG (wider entry, no RSI)
+            if signal is None and dist_to_low <= MEAN_REVERSION_THRESHOLD:
+                if dist_to_low < best_dist:
+                    signal = 'LONG'
+                    entry_level = nearest_low
+                    level_type = 'SWING_LOW_BOUNCE'
+                    best_dist = dist_to_low
+                    best_type = 'MEAN_REV_LONG'
+                    logger.info(f"{instrument}: [SIGNAL] Mean-reversion LONG at {nearest_low:.5f} ({dist_to_low:.1f}pips, no RSI)")
+        
+        if best_type is None:
+            logger.info(f"{instrument}: No signal - nearest levels too far (high={abs(current_price-(nearest_high or current_price))/pip_mult:.1f}pips, low={abs(current_price-(nearest_low or current_price))/pip_mult:.1f}pips)")
         
         if signal:
             logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | SL={sl_pips:.1f} pips (ATR)")
