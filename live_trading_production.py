@@ -129,6 +129,7 @@ PAIR_SESSION_MAP = {
 # - Median entry distance: 31.2 pips
 # NOTE: Reverted to 30 pips - 40 pips filter was wrong direction
 MAX_ENTRY_DISTANCE_PIPS = 15  # Reduced from 30 to filter late entries
+COUNTER_TREND_DISTANCE_PIPS = 5.0  # Counter-trend signal within 5 pips of swing level
 
 # PULLBACK FILTER PARAMETERS
 # Entry at original level, but only if pullback happened in past 20 bars
@@ -918,10 +919,8 @@ class RSILiveTrader:
         # LONG SIGNAL:
         # 1. Trend filter: DI+ > DI- (uptrend)
         # 2. Price trigger: Price breaks above swing high
-        # 3. Entry distance: Price within 30 pips of swing high
-        # 4. RSI confirmation: RSI > 40 (momentum confirmed)
-        # COUNTER-TREND DISTANCE: How close to swing level to trigger counter-trend signal
-        COUNTER_TREND_DISTANCE_PIPS = 5.0  # 5 pips from swing level
+         # 3. Entry distance: Price within 30 pips of swing high
+         # 4. RSI confirmation: RSI > 40 (momentum confirmed)
         
         if plus_di > minus_di:  # Trend filter
             if current_price > swing_high:  # Price trigger
