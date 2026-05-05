@@ -964,6 +964,16 @@ class RSILiveTrader:
                     entry_level = swing_low
                     level_type = 'SWING_LOW_BOUNCE'
                     logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
+            
+            # MEAN-REVERSION SHORT: Price near swing_high (resistance rejection)
+            if signal is None:
+                distance_to_swing_high = abs(current_price - swing_high) / pip_mult
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
+                if distance_to_swing_high <= MEAN_REVERSION_THRESHOLD:
+                    signal = 'SHORT'
+                    entry_level = swing_high
+                    level_type = 'SWING_HIGH_REJECTION'
+                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
         
         # SHORT SIGNAL:
         # 1. Trend filter: DI- > DI+ (downtrend)
@@ -1010,6 +1020,16 @@ class RSILiveTrader:
                     entry_level = swing_high
                     level_type = 'SWING_HIGH_REJECTION'
                     logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
+            
+            # MEAN-REVERSION LONG: Price near swing_low (support bounce)
+            if signal is None:
+                distance_to_swing_low = abs(current_price - swing_low) / pip_mult
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
+                if distance_to_swing_low <= MEAN_REVERSION_THRESHOLD:
+                    signal = 'LONG'
+                    entry_level = swing_low
+                    level_type = 'SWING_LOW_BOUNCE'
+                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
         
         if signal:
             logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | SL={sl_pips:.1f} pips (ATR)")
