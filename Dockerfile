@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260505-v6.2-MR-ONLY
+ARG CACHE_BUST=20260505-v6.3-MR-BREAKOUT
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect

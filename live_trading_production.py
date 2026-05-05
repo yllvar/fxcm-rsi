@@ -163,7 +163,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "6.2"  # MR-only cleanup - removed breakout/CT/DI/500+ lines dead code
+VERSION = "6.3"  # MR + Breakout: both directions, trend-filtered
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
@@ -288,7 +288,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info(f"HYBRID APPROACH v{VERSION} - Mean-reversion Only")
+        logger.info(f"HYBRID APPROACH v{VERSION} - MR + Breakout")
         logger.info("="*60)
         # IMMUTABLE FINGERPRINT - CANNOT BE FAKED
         try:
@@ -326,7 +326,7 @@ class RSILiveTrader:
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v{VERSION} - Mean-reversion Only")
+        logger.info(f"VERSION: v{VERSION} - MR + Breakout")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
         logger.info("="*60)
     
@@ -769,6 +769,8 @@ class RSILiveTrader:
             recent_uptrend = False
             recent_downtrend = False
         
+        best_dist = 999
+        
         # MR SHORT at nearest swing_high (skip if in uptrend)
         if nearest_high is not None and not recent_uptrend:
             dist_to_high = abs(current_price - nearest_high) / pip_mult
@@ -776,18 +778,46 @@ class RSILiveTrader:
                 signal = 'SHORT'
                 entry_level = nearest_high
                 level_type = 'SWING_HIGH_REJECTION'
+                best_dist = dist_to_high
                 logger.info(f"{instrument}: [SIGNAL] MR SHORT at {nearest_high:.5f} ({dist_to_high:.1f}pips)")
+        
+        # Breakout SHORT below swing_low (momentum following in downtrend)
+        if nearest_low is not None and not recent_uptrend:
+            if current_price < nearest_low:
+                dist_to_low_break = abs(current_price - nearest_low) / pip_mult
+                if dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
+                    is_better = signal is None or dist_to_low_break < best_dist
+                    if is_better:
+                        signal = 'SHORT'
+                        entry_level = nearest_low
+                        level_type = 'SWING_LOW_BREAK'
+                        best_dist = dist_to_low_break
+                        logger.info(f"{instrument}: [SIGNAL] Breakout SHORT at {nearest_low:.5f} ({dist_to_low_break:.1f}pips)")
         
         # MR LONG at nearest swing_low (skip if in downtrend)
         if nearest_low is not None and not recent_downtrend:
             dist_to_low = abs(current_price - nearest_low) / pip_mult
             if dist_to_low <= MEAN_REVERSION_THRESHOLD:
-                # LONG only if SHORT didn't fire OR if LONG is closer
-                if signal is None or dist_to_low < (abs(current_price - entry_level) / pip_mult):
+                is_better = signal is None or dist_to_low < best_dist
+                if is_better:
                     signal = 'LONG'
                     entry_level = nearest_low
                     level_type = 'SWING_LOW_BOUNCE'
+                    best_dist = dist_to_low
                     logger.info(f"{instrument}: [SIGNAL] MR LONG at {nearest_low:.5f} ({dist_to_low:.1f}pips)")
+        
+        # Breakout LONG above swing_high (momentum following in uptrend)
+        if nearest_high is not None and not recent_downtrend:
+            if current_price > nearest_high:
+                dist_to_high_break = abs(current_price - nearest_high) / pip_mult
+                if dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
+                    is_better = signal is None or dist_to_high_break < best_dist
+                    if is_better:
+                        signal = 'LONG'
+                        entry_level = nearest_high
+                        level_type = 'SWING_HIGH_BREAK'
+                        best_dist = dist_to_high_break
+                        logger.info(f"{instrument}: [SIGNAL] Breakout LONG at {nearest_high:.5f} ({dist_to_high_break:.1f}pips)")
         
         if signal is None:
             logger.info(f"{instrument}: No signal (levels too far or trend blocks)")
