@@ -1219,6 +1219,10 @@ class RSILiveTrader:
                 with open('results/trade_history.json', 'w') as f:
                     json.dump(self.trade_history, f, indent=2)
                 logger.info(f"{instrument}: Trade history saved to file")
+                
+                # Reset cooldown so new signals on this pair wait 4h after close
+                self.last_signal_time[instrument] = datetime.now()
+                logger.info(f"{instrument}: Cooldown reset - signals blocked for 4 hours")
             else:
                 logger.warning(f"{instrument}: Close order response empty")
                 
