@@ -5,6 +5,7 @@ LIVE TRADING - Hybrid Approach v{VERSION}
 Signal types (priority order):
 1. Breakout — price breaks swing level + RSI 40/60 + DI trend filter
 2. Counter-trend — within 5 pips of swing level + RSI 40/60
+3. Mean-reversion — within 35 pips of swing level (no RSI required)
 
 Exit: TP=20, SL=max(ATR×1.5, 25), Trail at +15/+5
 Entry: LIMIT order at swing level
@@ -130,6 +131,7 @@ PAIR_SESSION_MAP = {
 # NOTE: Reverted to 30 pips - 40 pips filter was wrong direction
 MAX_ENTRY_DISTANCE_PIPS = 15  # Reduced from 30 to filter late entries
 COUNTER_TREND_DISTANCE_PIPS = 5.0  # Counter-trend signal within 5 pips of swing level
+MEAN_REVERSION_THRESHOLD = 35.0  # Mean-reversion within 35 pips of swing level, no RSI required
 
 # PULLBACK FILTER PARAMETERS
 # Entry at original level, but only if pullback happened in past 20 bars
@@ -219,7 +221,7 @@ class RSILiveTrader:
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v{VERSION} - Breakout + Counter-trend")
+        logger.info(f"VERSION: v{VERSION} - Breakout + Counter-trend + Mean-reversion")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -952,6 +954,16 @@ class RSILiveTrader:
                 entry_level = swing_high
                 level_type = 'SWING_HIGH_REJECTION'
                 logger.info(f"{instrument}: [HYBRID COUNTER-TREND SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), RSI={rsi_value:.1f} < 60, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
+            
+            # MEAN-REVERSION LONG: Price near swing_low (support bounce)
+            if signal is None:
+                distance_to_swing_low = abs(current_price - swing_low) / pip_mult
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_low={distance_to_swing_low:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
+                if distance_to_swing_low <= MEAN_REVERSION_THRESHOLD:
+                    signal = 'LONG'
+                    entry_level = swing_low
+                    level_type = 'SWING_LOW_BOUNCE'
+                    logger.info(f"{instrument}: [MEAN-REVERSION LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), no RSI required, +DI={plus_di:.1f} > -DI={minus_di:.1f}")
         
         # SHORT SIGNAL:
         # 1. Trend filter: DI- > DI+ (downtrend)
@@ -988,6 +1000,16 @@ class RSILiveTrader:
                 entry_level = swing_low
                 level_type = 'SWING_LOW_BOUNCE'
                 logger.info(f"{instrument}: [HYBRID COUNTER-TREND LONG] Price near swing_low {swing_low:.5f} ({distance_to_swing_low:.1f} pips), RSI={rsi_value:.1f} > 40, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
+            
+            # MEAN-REVERSION SHORT: Price near swing_high (resistance rejection)
+            if signal is None:
+                distance_to_swing_high = abs(current_price - swing_high) / pip_mult
+                logger.info(f"{instrument}: [MEAN-REV CHECK] dist_to_high={distance_to_swing_high:.1f}pips, threshold={MEAN_REVERSION_THRESHOLD}")
+                if distance_to_swing_high <= MEAN_REVERSION_THRESHOLD:
+                    signal = 'SHORT'
+                    entry_level = swing_high
+                    level_type = 'SWING_HIGH_REJECTION'
+                    logger.info(f"{instrument}: [MEAN-REVERSION SHORT] Price near swing_high {swing_high:.5f} ({distance_to_swing_high:.1f} pips), no RSI required, -DI={minus_di:.1f} > +DI={plus_di:.1f}")
         
         if signal:
             logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | SL={sl_pips:.1f} pips (ATR)")

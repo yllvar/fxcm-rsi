@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260505-v5.9-CLEAN
+ARG CACHE_BUST=20260505-v5.9-MEAN-REVERSION
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
