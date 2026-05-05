@@ -1,83 +1,14 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.8 (For Railway)
- 
-Strategy v5.8 Changes (April 28, 2026):
- LIMIT ORDER AT SWING LEVEL - Fix entry price to be at swing level, not current price
- 
- Problem identified:
- - Market orders executed at current price (15-48 pips past swing level) causing poor entry
- - Limit orders at swing level fill 89% of the time and improve win rate from 30-45% to 72-75%
- 
- Fix:
- - Use LIMIT order at swing_high/swing_low instead of MARKET at offer.ask/bid
- - Entry price now exactly at swing level (0 pips past)
- - Same signal detection logic (HYBRID approach) unchanged
- 
- Strategy v5.7 Changes (April 23, 2026):
- ENTRY DISTANCE FILTER BUG FIX
- 
- Bug identified (April 23, 2026):
- - Entry distance was using WRONG formula: (current_price - swing_high) for LONG
- - This gave NEGATIVE values which ALWAYS PASSED the filter (> 30)
- - Filter was completely non-functional for LONG positions
- 
- Fix:
- - Use abs() to get positive distance for both LONG and SHORT
- - Entry distance now correctly measures reentry distance after breakout
- 
- Previous v5.4 Changes (April 18, 2026):
- ATR-BASED STOP LOSS with trailing stop
- 
- Based on backtest results (90 days, 3 pairs):
- - Fixed 20/20: 608 trades, 64.0% WR, 2,050 pips, PF 1.47
- - ATR 1.5x SL H1 + Trail: 586 trades, 73.5% WR, 2,274 pips, PF 1.46
- - ATR 1.5x SL H1 Min25 + Trail: 581 trades, 75.0% WR, 2,442 pips, PF 1.50 ✅ BEST
- 
- Key changes:
- - SL = max(ATR_H1 * 1.5, 25 pips) instead of fixed 20 pips
- - Minimum SL of 25 pips prevents ultra-tight stops in low volatility
- - Trailing stop: activate at +15 pips, move SL to +5 pips (unchanged from v5.3)
- - TP remains fixed at 20 pips
- 
- Strategy v5.3 Changes (April 17, 2026):
- PROPER TRAILING STOP - At +15 pips, move SL to +5 pips (don't close)
- 
- Previous behavior (v5.1): Close position at +15 pips
- New behavior (v5.3): At +15 pips, activate trailing SL at +5 pips
- 
- Expected outcomes:
- - Best case: +20 pips (TP)
- - Worst case (after trailing): +5 pips
- - Worst case (before trailing): varies by ATR (avg ~34 pips)
- 
- Strategy v5.1 Changes (April 16, 2026):
- ENTRY DISTANCE FILTER - Prevents late entries when price is > 30 pips from swing point
- 
- Strategy v5.0 Changes (April 16, 2026):
- HYBRID APPROACH - Price action + RSI confirmation + DI trend filter
- 
- HYBRID APPROACH:
- - Trigger: Price breaks swing high/low
- - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
- - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
- 
- Key Insight:
- - RSI extremes (30/70) are too rare and lagging
- - RSI mid-range (40-60) with price action is more reliable
- - Price action as trigger = better timing, less lag
- 
- Session Filter: DISABLED - Trade all sessions with better signal quality
- 
- Trading Pairs:
- - EUR/JPY, GBP/JPY, AUD/JPY
- 
- Risk Management:
- - Position sizing: 10% Kelly
- - TP: 20 pips, SL: 20 pips
- - Trailing stop: At +15 pips, move SL to +5 pips
- - Max 3 positions globally
- """
+LIVE TRADING - Hybrid Approach v{VERSION}
+
+Signal types (priority order):
+1. Breakout — price breaks swing level + RSI 40/60 + DI trend filter
+2. Counter-trend — within 5 pips of swing level + RSI 40/60
+
+Exit: TP=20, SL=max(ATR×1.5, 25), Trail at +15/+5
+Entry: LIMIT order at swing level
+"""
 
 import sys
 import os
@@ -151,6 +82,7 @@ SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
+VERSION = "5.9"  # Single source of truth for version string
 SCALE_OUT_PIPS = 20  # Match TP
 TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -158,8 +90,8 @@ TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
 COMPOUND_PCT = 10  # Kelly criterion for safe growth
 CHECK_INTERVAL = 10  # Reduced from 30s to 10s to catch price spikes faster
 
-# v3.5 strategy thresholds (April 10, 2026)
-# CHANGES FROM v3.4:
+# Strategy thresholds (April 10, 2026)
+# CHANGES:
 # 1. ADX thresholds raised for high volatility market (40/25)
 # 2. Position size: 100K units (was 1K)
 # 3. Max positions: 3 (prevents over-trading)
@@ -168,7 +100,7 @@ ADX_STRONG_TREND = 40  # Trend following when ADX > 40
 ADX_RANGE = 25  # RSI reversal when ADX < 25
 LEVEL_DISTANCE_PIPS = 25  # Max distance to level
 
-# SESSION FILTER PARAMETERS (v4.1)
+# SESSION FILTER PARAMETERS
 # DISABLED: Session filter removed - trade all sessions with better signal quality
 SESSION_FILTER_ENABLED = False  # Disabled - using hybrid approach instead
 TOKYO_SESSION_START = 0   # 00:00 UTC
@@ -189,22 +121,22 @@ PAIR_SESSION_MAP = {
     'USD/CAD': ['NEW_YORK'],   # USD/CAD: NY session only
 }
 
-# ENTRY DISTANCE FILTER (v5.1/v5.3)
+# ENTRY DISTANCE FILTER
 # Prevents late entries when price is too far from swing point
-# Based on backtest analysis (April 16, 2026):
+# Based on analysis:
 # - Entries <= 30 pips: 75-85% WR
 # - Entries > 50 pips: 73% WR
 # - Median entry distance: 31.2 pips
-# NOTE: Reverted to 30 pips on April 23 - 40 pips filter was wrong direction
-MAX_ENTRY_DISTANCE_PIPS = 15  # v5.7: Reduced from 30 to filter late entries
+# NOTE: Reverted to 30 pips - 40 pips filter was wrong direction
+MAX_ENTRY_DISTANCE_PIPS = 15  # Reduced from 30 to filter late entries
 
-# PULLBACK FILTER PARAMETERS (v3.6)
+# PULLBACK FILTER PARAMETERS
 # Entry at original level, but only if pullback happened in past 20 bars
 PULLBACK_MIN_DISTANCE = 5   # Price moved 5+ pips away from level
 PULLBACK_RETURN_PIPS = 10  # Returned within 10 pips of level
 PULLBACK_LOOKBACK = 20     # Check past 20 bars for pullback
 
-# VOLUME ANALYSIS PARAMETERS (v4.0)
+# VOLUME ANALYSIS PARAMETERS
 VOLUME_LOOKBACK = 20        # For average volume calculation
 VOLUME_MULTIPLIER = 1.5     # Volume must be 1.5x average for confirmation
 SPREAD_MULTIPLIER = 2.0     # Skip if spread > 2x average
@@ -238,17 +170,17 @@ class RSILiveTrader:
         self.total_trades = 0
         self.trade_history = []
         
-        # PULLBACK TRACKING (v3.6)
+        # PULLBACK TRACKING
         # Track when price first touches a level, requires pullback before entry
         # Structure: {pair: {'level': float, 'price_at_touch': float, 'touched_at': datetime, 'direction': 'LONG/SHORT'}}
         self.pullback_tracking = {}
         
-        # TRAILING STOP TRACKING (v5.3)
+        # TRAILING STOP TRACKING
         # Track trailing stop activation and SL level for each instrument
         self.trailing_activated = {}  # {instrument: True/False}
         self.trailing_sl_level = {}   # {instrument: price_level}
         
-        # v5.4: ATR-based SL tracking per position
+        # ATR-based SL tracking per position
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
         
         # Economic Data Integration
@@ -272,7 +204,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info("HYBRID APPROACH v5.9 - COUNTER-TREND FIX (one-directional bug)")
+        logger.info(f"HYBRID APPROACH v{VERSION} - Counter-trend Signals")
         logger.info("="*60)
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
@@ -286,7 +218,7 @@ class RSILiveTrader:
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v5.9 - FIXED one-directional bug | LIMIT order at swing level")
+        logger.info(f"VERSION: v{VERSION} - Breakout + Counter-trend")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -784,7 +716,7 @@ class RSILiveTrader:
     def get_price_levels(self, instrument):
         """
         Get all price levels (S/R + Fibonacci + Pivot) for an instrument.
-        v3.2: Only use Fibonacci for resistance (exclude swing_high - only 17.8% WR)
+        Only use Fibonacci for resistance (exclude swing_high - only 17.8% WR)
         Returns dict with support_levels, resistance_levels, pivot_dict
         """
         h4_df = self.get_historical_data(instrument, 'H4', days=60)
@@ -800,7 +732,7 @@ class RSILiveTrader:
             h4_support, h4_resistance = self.find_swing_levels(h4_df, lookback=10)
             
             levels['support'].extend(h4_support)  # swing_low OK
-            # v3.2: Exclude swing_high for resistance - only use Fibonacci
+            # Exclude swing_high for resistance - only use Fibonacci
             # Analysis showed swing_high has only 17.8% WR
             
             fib_support, fib_resistance = self.calculate_fibonacci(h4_df, lookback=50)
@@ -835,7 +767,7 @@ class RSILiveTrader:
             logger.warning(f"{instrument}: No S/R levels found!")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
-        max_distance_pips = LEVEL_DISTANCE_PIPS  # v3.2: 20 pips
+        max_distance_pips = LEVEL_DISTANCE_PIPS  # 20 pips
         
         if direction == 'LONG':
             for support_price in levels['support']:
@@ -861,7 +793,7 @@ class RSILiveTrader:
     
     def get_adaptive_signal(self, instrument):
         """
-        Get signal based on HYBRID APPROACH (v5.4)
+        Get signal based on HYBRID APPROACH
         
         Based on backtest results (90 days):
         - Hybrid approach: 162 trades, 76.5% WR, +1720 pips
@@ -872,11 +804,11 @@ class RSILiveTrader:
         - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
         - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
         
-        v5.4: Returns ATR value for dynamic SL calculation
+        Returns ATR value for dynamic SL calculation
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
         """
-        logger.info(f"{instrument}: [HYBRID v5.5] get_adaptive_signal called")
+        logger.info(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
@@ -897,7 +829,7 @@ class RSILiveTrader:
         df_h1 = self.calculate_rsi(df_h1, RSI_PERIOD)
         df_h1 = self.calculate_atr(df_h1, ATR_PERIOD)
         
-        # Get current H1 ATR for SL calculation (v5.4)
+        # Get current H1 ATR for SL calculation
         h1_atr = df_h1['ATR'].iloc[-1] if 'ATR' in df_h1.columns and not pd.isna(df_h1['ATR'].iloc[-1]) else 0
         
         # Calculate ATR-based SL distance
@@ -980,28 +912,28 @@ class RSILiveTrader:
         level_type = None
         
         # HYBRID APPROACH: Price action trigger + RSI confirmation + DI trend filter
-        # v5.1/v5.3: Added entry distance filter to prevent late entries
-        # v5.9: Fixed one-directional bug - added counter-trend signals at swing levels
+        # Added entry distance filter to prevent late entries
+        # Counter-trend signals at swing levels
         
         # LONG SIGNAL:
         # 1. Trend filter: DI+ > DI- (uptrend)
         # 2. Price trigger: Price breaks above swing high
-        # 3. Entry distance: Price within 30 pips of swing high (v5.1/v5.3)
+        # 3. Entry distance: Price within 30 pips of swing high
         # 4. RSI confirmation: RSI > 40 (momentum confirmed)
         # COUNTER-TREND DISTANCE: How close to swing level to trigger counter-trend signal
         COUNTER_TREND_DISTANCE_PIPS = 5.0  # 5 pips from swing level
         
         if plus_di > minus_di:  # Trend filter
             if current_price > swing_high:  # Price trigger
-                # Calculate entry distance (v5.1/v5.3)
+                # Calculate entry distance
                 # NOTE: Use abs() to get positive distance for both LONG and SHORT
                 # Bug fix April 23, 2026: Was (current_price - swing_high) which gave negative for LONG
                 entry_distance = abs(current_price - swing_high) / pip_mult
                 
-                # v5.7: Log entry distance for ALL signals (not just filtered)
+                # Log entry distance for ALL signals
                 logger.info(f"{instrument}: [ENTRY_DIST] LONG: price={current_price:.5f}, swing_high={swing_high:.5f}, distance={entry_distance:.1f} pips")
                 
-                # Check entry distance filter (v5.7: was 30, now 15 pips)
+                # Check entry distance filter
                 if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
                     logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
                 elif rsi_value > 40:  # RSI confirmation
@@ -1014,7 +946,7 @@ class RSILiveTrader:
             else:
                 logger.info(f"{instrument}: [HYBRID SKIP] LONG - Price {current_price:.5f} not > swing high {swing_high:.5f}")
             
-            # ✅ v5.9 FIX: COUNTER-TREND SHORT SIGNAL (rejection at resistance)
+            # COUNTER-TREND SHORT SIGNAL (rejection at resistance)
             distance_to_swing_high = abs(current_price - swing_high) / pip_mult
             if distance_to_swing_high <= COUNTER_TREND_DISTANCE_PIPS and rsi_value < 60:
                 signal = 'SHORT'
@@ -1025,19 +957,19 @@ class RSILiveTrader:
         # SHORT SIGNAL:
         # 1. Trend filter: DI- > DI+ (downtrend)
         # 2. Price trigger: Price breaks below swing low
-        # 3. Entry distance: Price within 30 pips of swing low (v5.1/v5.3)
+        # 3. Entry distance: Price within 30 pips of swing low
         # 4. RSI confirmation: RSI < 60 (momentum confirmed)
         elif minus_di > plus_di:  # Trend filter
             if current_price < swing_low:  # Price trigger
-                # Calculate entry distance (v5.1/v5.3)
+                # Calculate entry distance
                 # NOTE: Use abs() to get positive distance for both LONG and SHORT
                 # Bug fix April 23, 2026: Was (swing_low - current_price) which gave negative for SHORT
                 entry_distance = abs(swing_low - current_price) / pip_mult
                 
-                # v5.7: Log entry distance for ALL signals (not just filtered)
+                # Log entry distance for ALL signals
                 logger.info(f"{instrument}: [ENTRY_DIST] SHORT: price={current_price:.5f}, swing_low={swing_low:.5f}, distance={entry_distance:.1f} pips")
                 
-                # Check entry distance filter (v5.7: was 30, now 15 pips)
+                # Check entry distance filter
                 if entry_distance > MAX_ENTRY_DISTANCE_PIPS:
                     logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {MAX_ENTRY_DISTANCE_PIPS} pips)")
                 elif rsi_value < 60:  # RSI confirmation
@@ -1050,7 +982,7 @@ class RSILiveTrader:
             else:
                 logger.info(f"{instrument}: [HYBRID SKIP] SHORT - Price {current_price:.5f} not < swing low {swing_low:.5f}")
             
-            # ✅ v5.9 FIX: COUNTER-TREND LONG SIGNAL (bounce at support)
+            # COUNTER-TREND LONG SIGNAL (bounce at support)
             distance_to_swing_low = abs(current_price - swing_low) / pip_mult
             if distance_to_swing_low <= COUNTER_TREND_DISTANCE_PIPS and rsi_value > 40:
                 signal = 'LONG'
@@ -1065,7 +997,7 @@ class RSILiveTrader:
     
     def _check_pullback(self, instrument, level, direction, current_price, pip_mult):
         """
-        v3.6: PULLBACK ENTRY LOGIC
+        PULLBACK ENTRY LOGIC
         
         Only return valid=True if:
         1. Price has first touched this level (recorded in tracking)
@@ -1170,7 +1102,7 @@ class RSILiveTrader:
             return []
     
     def place_order(self, instrument, direction, entry_level, sl_pips=None):
-        """Place LIMIT order at swing level with TP/SL (v5.8: LIMIT at swing)"""
+        """Place LIMIT order at swing level with TP/SL"""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
@@ -1193,13 +1125,13 @@ class RSILiveTrader:
             
             pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
             
-            # v5.4: Use ATR-based SL (passed from signal) with minimum floor
+            # Use ATR-based SL (passed from signal) with minimum floor
             if sl_pips is None:
                 sl_pips = MIN_SL_PIPS
             
             logger.info(f"  SL calculation: {sl_pips:.1f} pips (ATR-based, min={MIN_SL_PIPS})")
             
-            # v5.8: Use LIMIT order at swing level, not MARKET at current price
+            # Use LIMIT order at swing level, not MARKET at current price
             if direction == 'LONG':
                 entry_price = entry_level  # Enter at swing_high, not current price
                 sl_price = entry_price - (sl_pips * pip_mult)
@@ -1410,7 +1342,7 @@ class RSILiveTrader:
             logger.debug(f"Snapshot save error (non-critical): {e}")
     
     def manage_positions(self):
-        """Monitor TP/SL and close positions manually if needed (v5.4: ATR-based SL)"""
+        """Monitor TP/SL and close positions manually if needed"""
         try:
             trades = self.fx.get_table(ForexConnect.TRADES)
             if trades.size == 0:
@@ -1435,7 +1367,7 @@ class RSILiveTrader:
                 direction = 1 if 'B' in buy_sell else -1
                 entry_rate = trade.open_rate
                 
-                # v5.4: Use position-specific SL (ATR-based) with MIN_SL_PIPS fallback
+                # Use position-specific SL (ATR-based) with MIN_SL_PIPS fallback
                 current_sl_pips = self.position_sl_pips.get(instrument, MIN_SL_PIPS)
                 
                 offer = None
@@ -1480,13 +1412,13 @@ class RSILiveTrader:
                     self.trailing_activated[instrument] = False
                     self.position_sl_pips.pop(instrument, None)
                 elif pnl_pips <= -current_sl_pips:
-                    # SL HIT - close and reset trailing (v5.4: ATR-based SL)
+                    # SL HIT - close and reset trailing
                     logger.info(f"{instrument}: SL HIT {pnl_pips:.1f} pips (SL={current_sl_pips:.1f} pips, ATR-based) - CLOSING POSITION")
                     self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                     self.trailing_activated[instrument] = False
                     self.position_sl_pips.pop(instrument, None)
                 elif pnl_pips >= TRAIL_ACTIVATE_PIPS:
-                    # v5.3/v5.4: PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
+                    # PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
                     if not self.trailing_activated.get(instrument):
                         # First time reaching +15 pips - ACTIVATE trailing
                         self.trailing_activated[instrument] = True
