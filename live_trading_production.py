@@ -1,17 +1,96 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - v{VERSION}
+LIVE TRADING - Hybrid Approach v5.10.2 (For Railway)
 
-Signal logic:
-- Find NEAREST swing_high and swing_low levels
-- SHORT if distance ≤ 35 (tight 5 + RSI for counter-trend)
-- LONG if distance ≤ 35 (tight 5 + RSI for counter-trend)
-- Independent LONG/SHORT checks — closest distance wins
-- No DI filter, no breakout logic, no trend branching (per investigation)
+Strategy v5.10.2 Changes (May 4, 2026):
+- VERSION string SINGLE SOURCE OF TRUTH - Now defined at line 165
+- Fixed cosmetic log strings - All log now says v5.10.2 consistently
+- Added STARTUP SANITY CHECKS - Verify pairs connect, test signal, log config
+ LIMIT ENTRY FIX - Changed from LIMIT to LIMIT_ENTRY for proper execution
+ 
+ Problem identified:
+ - LIMIT order type was rejected without TradeID parameter
+ - Changed to LIMIT_ENTRY which properly creates entry limit orders
+ - Verified working in live trading April 29, 2026
 
-Exit: TP=20, SL=max(ATR×1.5, 25), Trail at +15/+5
-Entry: LIMIT order at swing level
-"""
+ Additional fixes:
+
+Previous v5.8 Changes (April 28, 2026):
+ LIMIT ORDER AT SWING LEVEL - Fix entry price to be at swing level, not current price
+ 
+ Problem identified:
+ - Market orders executed at current price (15-48 pips past swing level) causing poor entry
+ - Limit orders at swing level fill 89% of the time and improve win rate from 30-45% to 72-75%
+ 
+ Fix:
+ - Use LIMIT order at swing_high/swing_low instead of MARKET at offer.ask/bid
+ - Entry price now exactly at swing level (0 pips past)
+ - Same signal detection logic (HYBRID approach) unchanged
+ 
+ Strategy v5.7 Changes (April 23, 2026):
+ ENTRY DISTANCE FILTER BUG FIX
+ 
+ Bug identified (April 23, 2026):
+ - Entry distance was using WRONG formula: (current_price - swing_high) for LONG
+ - This gave NEGATIVE values which ALWAYS PASSED the filter (> 30)
+ - Filter was completely non-functional for LONG positions
+ 
+ Fix:
+ - Use abs() to get positive distance for both LONG and SHORT
+ - Entry distance now correctly measures reentry distance after breakout
+ 
+ Previous v5.4 Changes (April 18, 2026):
+ ATR-BASED STOP LOSS with trailing stop
+ 
+ Based on backtest results (90 days, 3 pairs):
+ - Fixed 20/20: 608 trades, 64.0% WR, 2,050 pips, PF 1.47
+ - ATR 1.5x SL H1 + Trail: 586 trades, 73.5% WR, 2,274 pips, PF 1.46
+ - ATR 1.5x SL H1 Min25 + Trail: 581 trades, 75.0% WR, 2,442 pips, PF 1.50 ✅ BEST
+ 
+ Key changes:
+ - SL = max(ATR_H1 * 1.5, 25 pips) instead of fixed 20 pips
+ - Minimum SL of 25 pips prevents ultra-tight stops in low volatility
+ - Trailing stop: activate at +15 pips, move SL to +5 pips (unchanged from v5.3)
+ - TP remains fixed at 20 pips
+ 
+ Strategy v5.3 Changes (April 17, 2026):
+ PROPER TRAILING STOP - At +15 pips, move SL to +5 pips (don't close)
+ 
+ Previous behavior (v5.1): Close position at +15 pips
+ New behavior (v5.3): At +15 pips, activate trailing SL at +5 pips
+ 
+ Expected outcomes:
+ - Best case: +20 pips (TP)
+ - Worst case (after trailing): +5 pips
+ - Worst case (before trailing): varies by ATR (avg ~34 pips)
+ 
+ Strategy v5.1 Changes (April 16, 2026):
+ ENTRY DISTANCE FILTER - Prevents late entries when price is > 30 pips from swing point
+ 
+ Strategy v5.0 Changes (April 16, 2026):
+ HYBRID APPROACH - Price action + RSI confirmation + DI trend filter
+ 
+ HYBRID APPROACH:
+ - Trigger: Price breaks swing high/low
+ - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
+ - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
+ 
+ Key Insight:
+ - RSI extremes (30/70) are too rare and lagging
+ - RSI mid-range (40-60) with price action is more reliable
+ - Price action as trigger = better timing, less lag
+ 
+ Session Filter: DISABLED - Trade all sessions with better signal quality
+ 
+ Trading Pairs:
+ - EUR/JPY, GBP/JPY, AUD/JPY
+ 
+ Risk Management:
+ - Position sizing: 10% Kelly
+ - TP: 20 pips, SL: 20 pips
+ - Trailing stop: At +15 pips, move SL to +5 pips
+ - Max 3 positions globally
+ """
 
 import sys
 import os
@@ -19,6 +98,7 @@ import time
 import logging
 import signal
 import json
+import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -83,9 +163,9 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
+VERSION = "6.2"  # MR-only cleanup - removed breakout/CT/DI/500+ lines dead code
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
-VERSION = "6.1"  # Cooldown-reset + strict-3-bar-swings + trend-filter
 SCALE_OUT_PIPS = 20  # Match TP
 TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -93,8 +173,8 @@ TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
 COMPOUND_PCT = 10  # Kelly criterion for safe growth
 CHECK_INTERVAL = 10  # Reduced from 30s to 10s to catch price spikes faster
 
-# Strategy thresholds (April 10, 2026)
-# CHANGES:
+# v3.5 strategy thresholds (April 10, 2026)
+# CHANGES FROM v3.4:
 # 1. ADX thresholds raised for high volatility market (40/25)
 # 2. Position size: 100K units (was 1K)
 # 3. Max positions: 3 (prevents over-trading)
@@ -103,7 +183,7 @@ ADX_STRONG_TREND = 40  # Trend following when ADX > 40
 ADX_RANGE = 25  # RSI reversal when ADX < 25
 LEVEL_DISTANCE_PIPS = 25  # Max distance to level
 
-# SESSION FILTER PARAMETERS
+# SESSION FILTER PARAMETERS (v4.1)
 # DISABLED: Session filter removed - trade all sessions with better signal quality
 SESSION_FILTER_ENABLED = False  # Disabled - using hybrid approach instead
 TOKYO_SESSION_START = 0   # 00:00 UTC
@@ -124,24 +204,23 @@ PAIR_SESSION_MAP = {
     'USD/CAD': ['NEW_YORK'],   # USD/CAD: NY session only
 }
 
-# ENTRY DISTANCE FILTER
+# ENTRY DISTANCE FILTER (v5.1/v5.3)
 # Prevents late entries when price is too far from swing point
-# Based on analysis:
+# Based on backtest analysis (April 16, 2026):
 # - Entries <= 30 pips: 75-85% WR
 # - Entries > 50 pips: 73% WR
 # - Median entry distance: 31.2 pips
-# NOTE: Reverted to 30 pips - 40 pips filter was wrong direction
-MAX_ENTRY_DISTANCE_PIPS = 15  # Reduced from 30 to filter late entries
-COUNTER_TREND_DISTANCE_PIPS = 5.0  # Counter-trend signal within 5 pips of swing level
-MEAN_REVERSION_THRESHOLD = 35.0  # Mean-reversion within 35 pips of swing level, no RSI required
+# NOTE: Reverted to 30 pips on April 23 - 40 pips filter was wrong direction
+MAX_ENTRY_DISTANCE_PIPS = 15  # v5.7: Reduced from 30 to filter late entries
+MEAN_REVERSION_THRESHOLD = 35.0  # Mean-reversion within 35 pips of swing level
 
-# PULLBACK FILTER PARAMETERS
+# PULLBACK FILTER PARAMETERS (v3.6)
 # Entry at original level, but only if pullback happened in past 20 bars
 PULLBACK_MIN_DISTANCE = 5   # Price moved 5+ pips away from level
 PULLBACK_RETURN_PIPS = 10  # Returned within 10 pips of level
 PULLBACK_LOOKBACK = 20     # Check past 20 bars for pullback
 
-# VOLUME ANALYSIS PARAMETERS
+# VOLUME ANALYSIS PARAMETERS (v4.0)
 VOLUME_LOOKBACK = 20        # For average volume calculation
 VOLUME_MULTIPLIER = 1.5     # Volume must be 1.5x average for confirmation
 SPREAD_MULTIPLIER = 2.0     # Skip if spread > 2x average
@@ -175,17 +254,17 @@ class RSILiveTrader:
         self.total_trades = 0
         self.trade_history = []
         
-        # PULLBACK TRACKING
+        # PULLBACK TRACKING (v3.6)
         # Track when price first touches a level, requires pullback before entry
         # Structure: {pair: {'level': float, 'price_at_touch': float, 'touched_at': datetime, 'direction': 'LONG/SHORT'}}
         self.pullback_tracking = {}
         
-        # TRAILING STOP TRACKING
+        # TRAILING STOP TRACKING (v5.3)
         # Track trailing stop activation and SL level for each instrument
         self.trailing_activated = {}  # {instrument: True/False}
         self.trailing_sl_level = {}   # {instrument: price_level}
         
-        # ATR-based SL tracking per position
+        # v5.4: ATR-based SL tracking per position
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
         
         # Economic Data Integration
@@ -209,8 +288,32 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info(f"HYBRID APPROACH v{VERSION} - Nearest Swing + Independent Checks")
+        logger.info(f"HYBRID APPROACH v{VERSION} - Mean-reversion Only")
         logger.info("="*60)
+        # IMMUTABLE FINGERPRINT - CANNOT BE FAKED
+        try:
+            import subprocess
+            git_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], 
+                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
+            git_commit_full = subprocess.check_output(['git', 'rev-parse', 'HEAD'], 
+                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
+            git_status = subprocess.check_output(['git', 'status', '--porcelain'], 
+                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
+            is_dirty = "DIRTY" if git_status else "CLEAN"
+        except:
+            git_commit = "UNKNOWN"
+            git_commit_full = "UNKNOWN"
+            is_dirty = "UNKNOWN"
+        
+        file_hash = hashlib.md5(open(__file__, 'rb').read()).hexdigest()[:8]
+        deploy_timestamp = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')
+        
+        logger.info(f"DEPLOYMENT FINGERPRINT:")
+        logger.info(f"  - Git Commit: {git_commit} ({is_dirty})")
+        logger.info(f"  - Git Full: {git_commit_full}")
+        logger.info(f"  - File MD5: {file_hash}")
+        logger.info(f"  - Deploy Time: {deploy_timestamp}")
+        logger.info(f"  - File: {os.path.basename(__file__)}")
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
         logger.info(f"Pairs: {PAIRS}")
@@ -223,7 +326,8 @@ class RSILiveTrader:
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v{VERSION} - Nearest Swing (no DI/no breakout/independent checks)")
+        logger.info(f"VERSION: v{VERSION} - Mean-reversion Only")
+        logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
         logger.info("="*60)
     
     def _signal_handler(self, sig, frame):
@@ -438,13 +542,12 @@ class RSILiveTrader:
         return None, None
     
     def get_nearest_swing(self, df, swing_type='high', current_price=None, lookback=20):
-        """Get the NEAREST swing high/low to current price using strict 3-bar swing detection.
-        Uses the IsSwingHigh/IsSwingLow flags from calculate_swing_points() for accuracy."""
+        """Get the NEAREST swing high/low to current price.
+        Uses IsSwingHigh/IsSwingLow flags from calculate_swing_points() for accuracy."""
         if current_price is None:
             return None, None
         
         recent = df.tail(lookback)
-        
         if swing_type == 'high':
             swings = recent[recent['IsSwingHigh'] == True]
             if len(swings) == 0:
@@ -475,353 +578,9 @@ class RSILiveTrader:
         
         return df
     
-    def calculate_obv(self, df):
-        """Calculate On-Balance Volume"""
-        obv = [0]
-        for i in range(1, len(df)):
-            if df['Close'].iloc[i] > df['Close'].iloc[i-1]:
-                obv.append(obv[-1] + df['Volume'].iloc[i])
-            elif df['Close'].iloc[i] < df['Close'].iloc[i-1]:
-                obv.append(obv[-1] - df['Volume'].iloc[i])
-            else:
-                obv.append(obv[-1])
-        df['OBV'] = obv
-        df['OBV_SMA'] = pd.Series(obv).rolling(window=20).mean()
-        return df
-    
-    def detect_obv_divergence(self, df, lookback=10):
-        """
-        Detect OBV divergence:
-        - Bullish divergence: Price making lower lows, OBV making higher lows
-        - Bearish divergence: Price making higher highs, OBV making lower highs
-        
-        Returns: 'BULLISH', 'BEARISH', or None
-        """
-        if len(df) < lookback + 5:
-            return None
-        
-        recent = df.iloc[-lookback:]
-        
-        price_highs = recent['High'].values
-        price_lows = recent['Low'].values
-        obv_values = recent['OBV'].values
-        
-        # Check for bearish divergence (price up, OBV down)
-        price_high1 = max(price_highs[:lookback//2])
-        price_high2 = max(price_highs[lookback//2:])
-        
-        obv_high1 = max(obv_values[:lookback//2])
-        obv_high2 = max(obv_values[lookback//2:])
-        
-        if price_high2 > price_high1 and obv_high2 < obv_high1:
-            return 'BEARISH'
-        
-        # Check for bullish divergence (price down, OBV up)
-        price_low1 = min(price_lows[:lookback//2])
-        price_low2 = min(price_lows[lookback//2:])
-        
-        obv_low1 = min(obv_values[:lookback//2])
-        obv_low2 = min(obv_values[lookback//2:])
-        
-        if price_low2 < price_low1 and obv_low2 > obv_low1:
-            return 'BULLISH'
-        
-        return None
-    
-    def calculate_volume_profile(self, df, lookback=100, num_bins=20):
-        """Calculate volume profile - where most volume occurred at each price level."""
-        if len(df) < lookback:
-            return {}
-        
-        recent = df.iloc[-lookback:]
-        
-        price_min = recent['Low'].min()
-        price_max = recent['High'].max()
-        bin_size = (price_max - price_min) / num_bins
-        
-        volume_profile = {}
-        
-        for _, row in recent.iterrows():
-            low = row['Low']
-            high = row['High']
-            volume = row['Volume']
-            
-            for i in range(num_bins):
-                bin_low = price_min + i * bin_size
-                bin_high = bin_low + bin_size
-                
-                if high >= bin_low and low <= bin_high:
-                    overlap = min(high, bin_high) - max(low, bin_low)
-                    if overlap > 0:
-                        bin_price = bin_low + bin_size/2
-                        if bin_price not in volume_profile:
-                            volume_profile[bin_price] = 0
-                        volume_profile[bin_price] += volume * (overlap / (high - low))
-        
-        return volume_profile
-    
-    def get_high_volume_nodes(self, volume_profile, threshold_pct=0.7):
-        """Get high volume nodes - price levels with significant volume."""
-        if not volume_profile:
-            return []
-        
-        volumes = list(volume_profile.values())
-        max_volume = max(volumes)
-        threshold = max_volume * threshold_pct
-        
-        hvn = [price for price, vol in volume_profile.items() if vol >= threshold]
-        return sorted(hvn)
-    
-    def get_d1_trend(self, instrument):
-        """Get D1 trend"""
-        df = self.get_historical_data(instrument, 'D1', days=60)
-        if df is None or len(df) < 30:
-            return 'NEUTRAL'
-        
-        df = self.calculate_sma(df, SMA_PERIOD)
-        
-        recent = df.tail(3)
-        if all(recent['Close'] > recent['SMA']):
-            return 'UP'
-        elif all(recent['Close'] < recent['SMA']):
-            return 'DOWN'
-        else:
-            return 'NEUTRAL'
-    
-    def get_h4_trend(self, instrument):
-        """Get H4 trend"""
-        df = self.get_historical_data(instrument, 'H4', days=30)
-        if df is None or len(df) < 30:
-            return 'NEUTRAL'
-        
-        df = self.calculate_sma(df, SMA_PERIOD)
-        
-        recent = df.tail(3)
-        if all(recent['Close'] > recent['SMA']):
-            return 'UP'
-        elif all(recent['Close'] < recent['SMA']):
-            return 'DOWN'
-        else:
-            return 'NEUTRAL'
-    
-    def find_swing_levels(self, df, lookback=10):
-        """
-        Find swing highs and lows using local extrema.
-        Returns (support_levels, resistance_levels)
-        """
-        if df is None or len(df) < lookback * 2:
-            return [], []
-        
-        high_col = 'BidHigh' if 'BidHigh' in df.columns else 'High'
-        low_col = 'BidLow' if 'BidLow' in df.columns else 'Low'
-        
-        highs = df[high_col].values
-        lows = df[low_col].values
-        
-        support = []
-        resistance = []
-        
-        for i in range(lookback, len(df) - lookback):
-            if all(highs[i] >= highs[i-j] for j in range(1, lookback+1)) and \
-               all(highs[i] >= highs[i+j] for j in range(1, lookback+1)):
-                resistance.append(highs[i])
-            
-            if all(lows[i] <= lows[i-j] for j in range(1, lookback+1)) and \
-               all(lows[i] <= lows[i+j] for j in range(1, lookback+1)):
-                support.append(lows[i])
-        
-        return support, resistance
-    
-    def calculate_fibonacci(self, df, lookback=50):
-        """
-        Calculate Fibonacci retracement levels from recent swing.
-        Returns (support_levels, resistance_levels) with Fibonacci ratios.
-        """
-        if df is None or len(df) < lookback:
-            return [], []
-        
-        high_col = 'BidHigh' if 'BidHigh' in df.columns else 'High'
-        low_col = 'BidLow' if 'BidLow' in df.columns else 'Low'
-        
-        recent = df.tail(lookback)
-        swing_high = recent[high_col].max()
-        swing_low = recent[low_col].min()
-        
-        diff = swing_high - swing_low
-        if diff == 0:
-            return [], []
-        
-        fib_ratios = [0.236, 0.382, 0.5, 0.618, 0.786]
-        
-        fib_levels = {}
-        for ratio in fib_ratios:
-            level = swing_high - ratio * diff
-            fib_levels[ratio] = level
-        
-        support = [swing_high - r * diff for r in fib_ratios]
-        resistance = [swing_low + r * diff for r in fib_ratios]
-        
-        return support, resistance
-    
-    def get_fibonacci_zone(self, instrument):
-        """
-        Get Fibonacci retracement zones and check if price is in a zone.
-        Returns (in_zone, zone_type, level, distance_pips)
-        """
-        h4_df = self.get_historical_data(instrument, 'H4', days=60)
-        if h4_df is None or len(h4_df) < 50:
-            return False, None, None, float('inf')
-        
-        high_col = 'BidHigh' if 'BidHigh' in h4_df.columns else 'High'
-        low_col = 'BidLow' if 'BidLow' in h4_df.columns else 'Low'
-        
-        recent = h4_df.tail(50)
-        swing_high = recent[high_col].max()
-        swing_low = recent[low_col].min()
-        
-        offer = self.get_offer(instrument)
-        if offer is None:
-            return False, None, None, float('inf')
-        
-        current_price = float(offer.bid)
-        pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
-        
-        diff = swing_high - swing_low
-        if diff == 0:
-            return False, None, None, float('inf')
-        
-        fib_ratios = [0.236, 0.382, 0.5, 0.618, 0.786]
-        zone_tolerance = 0.015
-        
-        for ratio in fib_ratios:
-            fib_level = swing_high - ratio * diff
-            
-            if 'JPY' in instrument:
-                zone_pips = 0.30
-            else:
-                zone_pips = 30
-            
-            distance = (current_price - fib_level) * (1/pip_mult)
-            
-            if abs(distance) <= zone_pips:
-                if ratio <= 0.382:
-                    zone_type = 'DEEP'
-                elif ratio <= 0.5:
-                    zone_type = 'MEDIUM'
-                else:
-                    zone_type = 'SHALLOW'
-                
-                logger.info(f"{instrument}: In Fibonacci zone {zone_type} ({ratio*100:.1f}%) at {fib_level:.5f}, distance: {distance:.1f} pips")
-                return True, zone_type, fib_level, distance
-        
-        return False, None, None, float('inf')
-        
-        return support, resistance
-    
-    def calculate_pivot_points(self, d1_df):
-        """
-        Calculate daily pivot points from D1 data.
-        Returns dict with P, R1, R2, S1, S2
-        """
-        if d1_df is None or len(d1_df) < 2:
-            return {}
-        
-        last = d1_df.iloc[-1]
-        high_col = 'BidHigh' if 'BidHigh' in d1_df.columns else 'High'
-        low_col = 'BidLow' if 'BidLow' in d1_df.columns else 'Low'
-        close_col = 'BidClose' if 'BidClose' in d1_df.columns else 'Close'
-        
-        pivot = (last[high_col] + last[low_col] + last[close_col]) / 3
-        
-        return {
-            'P': pivot,
-            'R1': 2 * pivot - last[low_col],
-            'R2': pivot + (last[high_col] - last[low_col]),
-            'S1': 2 * pivot - last[high_col],
-            'S2': pivot - (last[high_col] - last[low_col]),
-        }
-    
-    def get_price_levels(self, instrument):
-        """
-        Get all price levels (S/R + Fibonacci + Pivot) for an instrument.
-        Only use Fibonacci for resistance (exclude swing_high - only 17.8% WR)
-        Returns dict with support_levels, resistance_levels, pivot_dict
-        """
-        h4_df = self.get_historical_data(instrument, 'H4', days=60)
-        d1_df = self.get_historical_data(instrument, 'D1', days=30)
-        
-        levels = {
-            'support': [],
-            'resistance': [],
-            'pivot': {},
-        }
-        
-        if h4_df is not None and len(h4_df) > 20:
-            h4_support, h4_resistance = self.find_swing_levels(h4_df, lookback=10)
-            
-            levels['support'].extend(h4_support)  # swing_low OK
-            # Exclude swing_high for resistance - only use Fibonacci
-            # Analysis showed swing_high has only 17.8% WR
-            
-            fib_support, fib_resistance = self.calculate_fibonacci(h4_df, lookback=50)
-            levels['support'].extend(fib_support)
-            levels['resistance'].extend(fib_resistance)  # Only fib for SHORT
-            
-            logger.info(f"{instrument}: Found {len(h4_support)} swing sup (fib excl), {len(fib_support)} fib sup, {len(fib_resistance)} fib res")
-        
-        if d1_df is not None and len(d1_df) > 2:
-            pivot = self.calculate_pivot_points(d1_df)
-            levels['pivot'] = pivot
-            
-            if pivot:
-                levels['resistance'].extend([pivot.get('R1', 0), pivot.get('R2', 0)])
-                levels['support'].extend([pivot.get('S1', 0), pivot.get('S2', 0)])
-        
-        return levels
-    
-    def check_level_proximity(self, instrument, direction):
-        """
-        Check if current price is near support (for LONG) or resistance (for SHORT).
-        Returns (is_near_level, distance_pips, level_price)
-        """
-        offer = self.get_offer(instrument)
-        if offer is None:
-            return False, float('inf'), None
-        
-        current_price = float(offer.bid)
-        levels = self.get_price_levels(instrument)
-        
-        if not levels['support'] and not levels['resistance']:
-            logger.warning(f"{instrument}: No S/R levels found!")
-        
-        pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
-        max_distance_pips = LEVEL_DISTANCE_PIPS  # 20 pips
-        
-        if direction == 'LONG':
-            for support_price in levels['support']:
-                distance_pips = (current_price - support_price) * (1/pip_mult)
-                if 0 <= distance_pips <= max_distance_pips:
-                    return True, distance_pips, support_price
-            for resistance_price in levels['resistance']:
-                distance_pips = (current_price - resistance_price) * (1/pip_mult)
-                if -max_distance_pips <= distance_pips < 0:
-                    return True, distance_pips, resistance_price
-        else:
-            for resistance_price in levels['resistance']:
-                distance_pips = (resistance_price - current_price) * (1/pip_mult)
-                if 0 <= distance_pips <= max_distance_pips:
-                    return True, distance_pips, resistance_price
-            for support_price in levels['support']:
-                distance_pips = (support_price - current_price) * (1/pip_mult)
-                if -max_distance_pips <= distance_pips < 0:
-                    return True, distance_pips, support_price
-        
-        logger.info(f"{instrument}: No levels within {max_distance_pips} pips")
-        return False, float('inf'), None
-    
     def get_adaptive_signal(self, instrument):
         """
-        Get signal based on HYBRID APPROACH
+        Get signal based on HYBRID APPROACH (v5.4)
         
         Based on backtest results (90 days):
         - Hybrid approach: 162 trades, 76.5% WR, +1720 pips
@@ -832,7 +591,7 @@ class RSILiveTrader:
         - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
         - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
         
-        Returns ATR value for dynamic SL calculation
+        v5.4: Returns ATR value for dynamic SL calculation
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
         """
@@ -856,8 +615,9 @@ class RSILiveTrader:
         
         df_h1 = self.calculate_rsi(df_h1, RSI_PERIOD)
         df_h1 = self.calculate_atr(df_h1, ATR_PERIOD)
+        df_h1 = self.calculate_swing_points(df_h1, lookback=3)
         
-        # Get current H1 ATR for SL calculation
+        # Get current H1 ATR for SL calculation (v5.4)
         h1_atr = df_h1['ATR'].iloc[-1] if 'ATR' in df_h1.columns and not pd.isna(df_h1['ATR'].iloc[-1]) else 0
         
         # Calculate ATR-based SL distance
@@ -916,16 +676,59 @@ class RSILiveTrader:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
             return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips
         
-        # Get recent swing points
+        # Get recent swing points from H4 (default)
         swing_high, swing_high_idx = self.get_recent_swing(df_h4, swing_type='high')
         swing_low, swing_low_idx = self.get_recent_swing(df_h4, swing_type='low')
         
+        # v5.10.1: CRASH RECOVERY - If price moved >200 pips from H4 swing, use H1 levels
+        crash_threshold = 200  # pips
+        use_h1_swing = False
+        proxy_swing = False
+        
+        if swing_high is not None and swing_low is not None:
+            dist_to_high = abs(current_price - swing_high) / pip_mult
+            dist_to_low = abs(current_price - swing_low) / pip_mult
+            
+            if dist_to_high > crash_threshold or dist_to_low > crash_threshold:
+                logger.info(f"{instrument}: [CRASH MODE] Price {current_price:.5f} is {max(dist_to_high, dist_to_low):.1f} pips from H4 swing - trying H1")
+                # Use H1 swing levels (more responsive to crashes)
+                h1_high, h1_high_idx = self.get_recent_swing(df_h1, swing_type='high')
+                h1_low, h1_low_idx = self.get_recent_swing(df_h1, swing_type='low')
+                
+                # v5.10.2: If H1 is ALSO stale (>200 pips), use current price as proxy
+                if h1_high is not None and h1_low is not None:
+                    h1_dist_high = abs(current_price - h1_high) / pip_mult
+                    h1_dist_low = abs(current_price - h1_low) / pip_mult
+                    
+                    if h1_dist_high > crash_threshold or h1_dist_low > crash_threshold:
+                        logger.info(f"{instrument}: [CRASH MODE] H1 levels ALSO stale (high={h1_dist_high:.1f}, low={h1_dist_low:.1f} pips) - using proxy")
+                        # Use current price ± 50 pips as proxy swing levels
+                        swing_high = current_price + (50.0 * pip_mult)
+                        swing_low = current_price - (50.0 * pip_mult)
+                        proxy_swing = True
+                        use_h1_swing = True
+                    else:
+                        swing_high, swing_low = h1_high, h1_low
+                        use_h1_swing = True
+                else:
+                    # H1 returned None - use proxy
+                    logger.info(f"{instrument}: [CRASH MODE] H1 levels None - using proxy")
+                    swing_high = current_price + (50.0 * pip_mult)
+                    swing_low = current_price - (50.0 * pip_mult)
+                    proxy_swing = True
+                    use_h1_swing = True
+        
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
-            return None, rsi_value, 'NO_SWING', adx_value, None, None, sl_pips
+            return None, rsi_value, 'NO_SWING', adx_value, None, None
         
-        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f}")
-        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f}")
+        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')})")
+        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')} swing)")
+        
+        # v5.10.1: CRASH RECOVERY - If >200 pips from H4, use H1 and relax thresholds
+        crash_mode = use_h1_swing  # Already using H1 because of crash
+        if crash_mode:
+            logger.info(f"{instrument}: [CRASH MODE] Using H1 swing levels for recovery (>{crash_threshold} pips from H4)")
         
         # Determine regime (for logging only, not used for signal)
         if adx_value >= ADX_STRONG_TREND:
@@ -939,10 +742,10 @@ class RSILiveTrader:
         entry_level = None
         level_type = None
         
-        # SIGNAL LOGIC: Find nearest swing levels, independent LONG/SHORT checks
-        # Priority: closest distance to fill wins
+        # MR-ONLY SIGNAL LOGIC: Check nearest swing levels, enter if within 35 pips
+        # No DI filter, no breakout, no counter-trend. Just mean-reversion.
+        # Use get_nearest_swing for closer levels than get_recent_swing
         
-        # Get nearest swing levels (simple peak detection)
         nearest_high, _ = self.get_nearest_swing(df_h4, 'high', current_price)
         nearest_low, _ = self.get_nearest_swing(df_h4, 'low', current_price)
         
@@ -951,166 +754,48 @@ class RSILiveTrader:
         if nearest_low:
             logger.info(f"{instrument}: [SWING] Nearest_low={nearest_low:.5f}, dist={abs(current_price-nearest_low)/pip_mult:.1f}pips")
         
-        # Price-action trend filter: check last 6 H4 bars (24h) direction
+        # Price-action trend filter (6 H4 bars)
         trend_bar_count = 6
         if len(df_h4) > trend_bar_count:
             prev_highs = df_h4.tail(trend_bar_count)['High']
             prev_lows = df_h4.tail(trend_bar_count)['Low']
             recent_uptrend = prev_highs.iloc[-1] > prev_highs.iloc[0]
             recent_downtrend = prev_lows.iloc[-1] < prev_lows.iloc[0]
-            
             if recent_uptrend:
-                logger.info(f"{instrument}: [TREND] Last {trend_bar_count} highs UP - price trending up. Skipping SHORT entries.")
+                logger.info(f"{instrument}: [TREND] Uptrend ({trend_bar_count}h) - skipping SHORT")
             if recent_downtrend:
-                logger.info(f"{instrument}: [TREND] Last {trend_bar_count} lows DOWN - price trending down. Skipping LONG entries.")
-            if not recent_uptrend and not recent_downtrend:
-                logger.info(f"{instrument}: [TREND] Last {trend_bar_count} bars mixed - no trend filter active.")
+                logger.info(f"{instrument}: [TREND] Downtrend ({trend_bar_count}h) - skipping LONG")
         else:
             recent_uptrend = False
             recent_downtrend = False
         
-        best_dist = 999
-        best_type = None
-        
-        # Check SHORT at swing_high (resistance rejection) — skip if in uptrend
+        # MR SHORT at nearest swing_high (skip if in uptrend)
         if nearest_high is not None and not recent_uptrend:
             dist_to_high = abs(current_price - nearest_high) / pip_mult
-            
-            # Counter-trend SHORT (tight entry + RSI)
-            if dist_to_high <= COUNTER_TREND_DISTANCE_PIPS and rsi_value < 60:
-                if dist_to_high < best_dist:
-                    signal = 'SHORT'
-                    entry_level = nearest_high
-                    level_type = 'SWING_HIGH_REJECTION'
-                    best_dist = dist_to_high
-                    best_type = 'COUNTER_TREND_SHORT'
-                    logger.info(f"{instrument}: [SIGNAL] Counter-trend SHORT at {nearest_high:.5f} ({dist_to_high:.1f}pips, RSI={rsi_value:.1f} < 60)")
-            
-            # Mean-reversion SHORT (wider entry, no RSI) — only if CT didn't fire
-            if signal is None and dist_to_high <= MEAN_REVERSION_THRESHOLD:
-                if dist_to_high < best_dist:
-                    signal = 'SHORT'
-                    entry_level = nearest_high
-                    level_type = 'SWING_HIGH_REJECTION'
-                    best_dist = dist_to_high
-                    best_type = 'MEAN_REV_SHORT'
-                    logger.info(f"{instrument}: [SIGNAL] Mean-reversion SHORT at {nearest_high:.5f} ({dist_to_high:.1f}pips, no RSI)")
+            if dist_to_high <= MEAN_REVERSION_THRESHOLD:
+                signal = 'SHORT'
+                entry_level = nearest_high
+                level_type = 'SWING_HIGH_REJECTION'
+                logger.info(f"{instrument}: [SIGNAL] MR SHORT at {nearest_high:.5f} ({dist_to_high:.1f}pips)")
         
-        # Check LONG at swing_low (support bounce) — INDEPENDENT, skip if in downtrend
+        # MR LONG at nearest swing_low (skip if in downtrend)
         if nearest_low is not None and not recent_downtrend:
             dist_to_low = abs(current_price - nearest_low) / pip_mult
-            
-            # Counter-trend LONG (tight entry + RSI)
-            if dist_to_low <= COUNTER_TREND_DISTANCE_PIPS and rsi_value > 40:
-                if dist_to_low < best_dist:
+            if dist_to_low <= MEAN_REVERSION_THRESHOLD:
+                # LONG only if SHORT didn't fire OR if LONG is closer
+                if signal is None or dist_to_low < (abs(current_price - entry_level) / pip_mult):
                     signal = 'LONG'
                     entry_level = nearest_low
                     level_type = 'SWING_LOW_BOUNCE'
-                    best_dist = dist_to_low
-                    best_type = 'COUNTER_TREND_LONG'
-                    logger.info(f"{instrument}: [SIGNAL] Counter-trend LONG at {nearest_low:.5f} ({dist_to_low:.1f}pips, RSI={rsi_value:.1f} > 40)")
-            
-            # Mean-reversion LONG (wider entry, no RSI)
-            if signal is None and dist_to_low <= MEAN_REVERSION_THRESHOLD:
-                if dist_to_low < best_dist:
-                    signal = 'LONG'
-                    entry_level = nearest_low
-                    level_type = 'SWING_LOW_BOUNCE'
-                    best_dist = dist_to_low
-                    best_type = 'MEAN_REV_LONG'
-                    logger.info(f"{instrument}: [SIGNAL] Mean-reversion LONG at {nearest_low:.5f} ({dist_to_low:.1f}pips, no RSI)")
+                    logger.info(f"{instrument}: [SIGNAL] MR LONG at {nearest_low:.5f} ({dist_to_low:.1f}pips)")
         
-        if best_type is None:
-            logger.info(f"{instrument}: No signal - nearest levels too far (high={abs(current_price-(nearest_high or current_price))/pip_mult:.1f}pips, low={abs(current_price-(nearest_low or current_price))/pip_mult:.1f}pips)")
+        if signal is None:
+            logger.info(f"{instrument}: No signal (levels too far or trend blocks)")
         
         if signal:
-            logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f} | RSI={rsi_value:.1f} | ADX={adx_value:.1f} | +DI={plus_di:.1f} | -DI={minus_di:.1f} | SL={sl_pips:.1f} pips (ATR)")
+            logger.info(f"{instrument}: [SIGNAL] {signal} | Entry={entry_level:.5f}")
         
         return signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips
-    
-    def _check_pullback(self, instrument, level, direction, current_price, pip_mult):
-        """
-        PULLBACK ENTRY LOGIC
-        
-        Only return valid=True if:
-        1. Price has first touched this level (recorded in tracking)
-        2. Price moved away more than PULLBACK_MIN_DISTANCE pips from that touch
-        3. Price has returned to within PULLBACK_RETURN_PIPS of level
-        
-        Returns: {
-            'valid': bool,
-            'touched_pips': float (distance when first touched),
-            'moved_pips': float (max distance moved away),
-            'returned_pips': float (current distance from level)
-        }
-        """
-        current_distance = abs(current_price - level) / pip_mult
-        tracking_key = f"{instrument}_{direction}_{level:.5f}"
-        
-        # Check if this level is being tracked
-        if tracking_key not in self.pullback_tracking:
-            # First time touching this level - record it
-            self.pullback_tracking[tracking_key] = {
-                'level': level,
-                'direction': direction,
-                'price_at_touch': current_price,
-                'touched_at': datetime.now(),
-                'max_distance': current_distance,
-                'confirmed': False
-            }
-            return {
-                'valid': False,
-                'touched_pips': current_distance,
-                'moved_pips': 0,
-                'returned_pips': current_distance
-            }
-        
-        tracking = self.pullback_tracking[tracking_key]
-        
-        # Update max distance moved away from the touch point
-        price_at_touch = tracking['price_at_touch']
-        
-        if direction == 'LONG':
-            # For LONG: max distance is how far price dropped below touch point
-            if current_price < price_at_touch:
-                distance_moved = (price_at_touch - current_price) / pip_mult
-                if distance_moved > tracking['max_distance']:
-                    tracking['max_distance'] = distance_moved
-        else:
-            # For SHORT: max distance is how far price rose above touch point
-            if current_price > price_at_touch:
-                distance_moved = (current_price - price_at_touch) / pip_mult
-                if distance_moved > tracking['max_distance']:
-                    tracking['max_distance'] = distance_moved
-        
-        max_moved = tracking['max_distance']
-        
-        # Check if pullback is valid (with small epsilon for float precision)
-        # Valid if: moved away >= 10 pips AND returned to within 5 pips
-        if max_moved >= PULLBACK_MIN_DISTANCE and current_distance <= PULLBACK_RETURN_PIPS + 0.01:
-            tracking['confirmed'] = True
-            return {
-                'valid': True,
-                'touched_pips': abs(price_at_touch - level) / pip_mult,
-                'moved_pips': max_moved,
-                'returned_pips': current_distance
-            }
-        
-        # Clear tracking if price moved too far away (missed the trade)
-        if current_distance > LEVEL_DISTANCE_PIPS:
-            del self.pullback_tracking[tracking_key]
-        
-        return {
-            'valid': False,
-            'touched_pips': abs(price_at_touch - level) / pip_mult,
-            'moved_pips': max_moved,
-            'returned_pips': current_distance
-        }
-    
-    def get_h4_signal(self, instrument):
-        """Legacy method - use get_adaptive_signal instead"""
-        signal, rsi, regime, adx, entry_level, level_type, sl_pips = self.get_adaptive_signal(instrument)
-        return signal, rsi
     
     def get_open_positions(self, instrument=None):
         """Get open positions"""
@@ -1135,7 +820,7 @@ class RSILiveTrader:
             return []
     
     def place_order(self, instrument, direction, entry_level, sl_pips=None):
-        """Place LIMIT order at swing level with TP/SL"""
+        """Place LIMIT order at swing level with TP/SL (v5.8: LIMIT at swing)"""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
@@ -1158,13 +843,13 @@ class RSILiveTrader:
             
             pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
             
-            # Use ATR-based SL (passed from signal) with minimum floor
+            # v5.4: Use ATR-based SL (passed from signal) with minimum floor
             if sl_pips is None:
                 sl_pips = MIN_SL_PIPS
             
             logger.info(f"  SL calculation: {sl_pips:.1f} pips (ATR-based, min={MIN_SL_PIPS})")
             
-            # Use LIMIT order at swing level, not MARKET at current price
+            # v5.8: Use LIMIT order at swing level, not MARKET at current price
             if direction == 'LONG':
                 entry_price = entry_level  # Enter at swing_high, not current price
                 sl_price = entry_price - (sl_pips * pip_mult)
@@ -1375,7 +1060,7 @@ class RSILiveTrader:
             logger.debug(f"Snapshot save error (non-critical): {e}")
     
     def manage_positions(self):
-        """Monitor TP/SL and close positions manually if needed"""
+        """Monitor TP/SL and close positions manually if needed (v5.4: ATR-based SL)"""
         try:
             trades = self.fx.get_table(ForexConnect.TRADES)
             if trades.size == 0:
@@ -1400,7 +1085,7 @@ class RSILiveTrader:
                 direction = 1 if 'B' in buy_sell else -1
                 entry_rate = trade.open_rate
                 
-                # Use position-specific SL (ATR-based) with MIN_SL_PIPS fallback
+                # v5.4: Use position-specific SL (ATR-based) with MIN_SL_PIPS fallback
                 current_sl_pips = self.position_sl_pips.get(instrument, MIN_SL_PIPS)
                 
                 offer = None
@@ -1445,13 +1130,13 @@ class RSILiveTrader:
                     self.trailing_activated[instrument] = False
                     self.position_sl_pips.pop(instrument, None)
                 elif pnl_pips <= -current_sl_pips:
-                    # SL HIT - close and reset trailing
+                    # SL HIT - close and reset trailing (v5.4: ATR-based SL)
                     logger.info(f"{instrument}: SL HIT {pnl_pips:.1f} pips (SL={current_sl_pips:.1f} pips, ATR-based) - CLOSING POSITION")
                     self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                     self.trailing_activated[instrument] = False
                     self.position_sl_pips.pop(instrument, None)
                 elif pnl_pips >= TRAIL_ACTIVATE_PIPS:
-                    # PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
+                    # v5.3/v5.4: PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
                     if not self.trailing_activated.get(instrument):
                         # First time reaching +15 pips - ACTIVATE trailing
                         self.trailing_activated[instrument] = True
@@ -1534,10 +1219,6 @@ class RSILiveTrader:
                 with open('results/trade_history.json', 'w') as f:
                     json.dump(self.trade_history, f, indent=2)
                 logger.info(f"{instrument}: Trade history saved to file")
-                
-                # Reset cooldown so new signals wait 4h before firing again
-                self.last_signal_time[instrument] = datetime.now()
-                logger.info(f"{instrument}: Cooldown reset - signals blocked for 4 hours")
             else:
                 logger.warning(f"{instrument}: Close order response empty")
                 
@@ -1654,6 +1335,53 @@ class RSILiveTrader:
         if not self.connect():
             logger.error("Failed to connect, exiting")
             return
+        
+        # ==========================================
+        # STARTUP SANITY CHECKS
+        # ==========================================
+        logger.info("="*60)
+        logger.info("RUNNING STARTUP SANITY CHECKS...")
+        logger.info("="*60)
+        
+        # Check 1: Verify all pairs can connect
+        logger.info("[CHECK 1] Verifying all pairs can fetch offers...")
+        for pair in PAIRS:
+            offer = self.get_offer(pair)
+            if offer is None:
+                logger.error(f"[FAIL] Cannot fetch offer for {pair}")
+            else:
+                logger.info(f"[PASS] {pair}: Bid={offer.bid:.5f}, Ask={offer.ask:.5f}")
+        
+        # Check 2: Run test signal for EUR/JPY
+        logger.info("[CHECK 2] Running test signal check on EUR/JPY...")
+        try:
+            test_signal, test_rsi, test_regime, test_adx, test_entry, test_level, test_indicators = self.get_adaptive_signal('EUR/JPY')
+            if test_signal is not None:
+                logger.info(f"[PASS] Test signal: {test_signal} at {test_entry}")
+            else:
+                logger.info(f"[INFO] No signal (normal - waiting for setup)")
+            logger.info(f"[PASS] Signal function executed successfully")
+        except Exception as e:
+            logger.error(f"[FAIL] Signal check failed: {e}")
+        
+        # Check 3: Log all config values
+        logger.info("="*60)
+        logger.info("[CHECK 3] Configuration Values:")
+        logger.info(f"  VERSION: v{VERSION}")
+        logger.info(f"  PAIRS: {PAIRS}")
+        logger.info(f"  CHECK_INTERVAL: {CHECK_INTERVAL}s")
+        logger.info(f"  TP_PIPS: {TP_PIPS}")
+        logger.info(f"  MIN_SL_PIPS: {MIN_SL_PIPS}")
+        logger.info(f"  ATR_SL_MULTIPLIER: {ATR_SL_MULTIPLIER}")
+        logger.info(f"  TRAIL_ACTIVATE_PIPS: {TRAIL_ACTIVATE_PIPS}")
+        logger.info(f"  TRAIL_STOP_PIPS: {TRAIL_STOP_PIPS}")
+        logger.info(f"  MAX_ENTRY_DISTANCE_PIPS: {MAX_ENTRY_DISTANCE_PIPS}")
+        logger.info(f"  MEAN_REVERSION_THRESHOLD: {MEAN_REVERSION_THRESHOLD}")
+        logger.info(f"  ADX_STRONG_TREND: {ADX_STRONG_TREND}")
+        logger.info(f"  ADX_RANGE: {ADX_RANGE}")
+        logger.info("="*60)
+        logger.info("SANITY CHECKS COMPLETE - Starting main loop")
+        logger.info("="*60)
         
         logger.info("Starting main trading loop")
         
