@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260504-v5.10.6-ADX-GATED-MR
+ARG CACHE_BUST=20260505-v5.10.7-MIN-BREAKOUT
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect

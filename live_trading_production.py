@@ -167,7 +167,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "5.10.6"  # DUPLICATE LE FIX: Guard + cleanup for pending orders
+VERSION = "5.10.7"  # MIN BREAKOUT FIX: Skip breakouts < ATR*0.2 or 5 pips minimum
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
@@ -1124,6 +1124,14 @@ class RSILiveTrader:
             ratio = (adx_value - ADX_RANGE) / (ADX_STRONG_TREND - ADX_RANGE)
             mr_threshold = MEAN_REVERSION_THRESHOLD - (MEAN_REVERSION_THRESHOLD - 10) * ratio
         
+        # Minimum breakout distance to filter out false breakouts in low volume.
+        # A 2-3 pip breakout is often noise, especially in range/low-volume conditions.
+        # Use dynamic minimum based on ATR: at least ATR_pips * 0.2, floor 5 pips.
+        if h1_atr > 0:
+            min_breakout_pips = max((h1_atr / pip_mult) * 0.2, 5.0)
+        else:
+            min_breakout_pips = 5.0
+        
         logger.info(f"{instrument}: [MR THRESHOLD] ADX={adx_value:.1f} regime={regime} mr_threshold={mr_threshold:.1f} pips")
         
         signal = None
@@ -1149,6 +1157,8 @@ class RSILiveTrader:
                 max_dist = 50.0 if crash_mode else MAX_ENTRY_DISTANCE_PIPS
                 if entry_distance > max_dist:
                     logger.info(f"{instrument}: [SKIP] Entry too far from swing high ({entry_distance:.1f} > {max_dist} pips){' [CRASH MODE]' if crash_mode else ''}")
+                elif entry_distance < min_breakout_pips:
+                    logger.info(f"{instrument}: [SKIP] Breakout too small ({entry_distance:.1f} < {min_breakout_pips:.1f} pips) - possible false breakout")
                 elif rsi_value > 40:  # RSI confirmation for breakout
                     signal = 'LONG'
                     entry_level = swing_high
@@ -1190,6 +1200,8 @@ class RSILiveTrader:
                 max_dist = 50.0 if crash_mode else MAX_ENTRY_DISTANCE_PIPS
                 if entry_distance > max_dist:
                     logger.info(f"{instrument}: [SKIP] Entry too far from swing low ({entry_distance:.1f} > {max_dist} pips){' [CRASH MODE]' if crash_mode else ''}")
+                elif entry_distance < min_breakout_pips:
+                    logger.info(f"{instrument}: [SKIP] Breakout too small ({entry_distance:.1f} < {min_breakout_pips:.1f} pips) - possible false breakout")
                 elif rsi_value < 60:  # RSI confirmation for breakout
                     signal = 'SHORT'
                     entry_level = swing_low
