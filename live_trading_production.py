@@ -85,7 +85,7 @@ SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
-VERSION = "6.0"  # Option C: nearest swing + independent checks. No DI/branching.
+VERSION = "6.1"  # Cooldown-reset + strict-3-bar-swings + trend-filter
 SCALE_OUT_PIPS = 20  # Match TP
 TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -438,33 +438,27 @@ class RSILiveTrader:
         return None, None
     
     def get_nearest_swing(self, df, swing_type='high', current_price=None, lookback=20):
-        """Get the NEAREST swing high/low to current price using simple peak detection.
-        Unlike get_recent_swing (most recent), this finds the closest one."""
+        """Get the NEAREST swing high/low to current price using strict 3-bar swing detection.
+        Uses the IsSwingHigh/IsSwingLow flags from calculate_swing_points() for accuracy."""
         if current_price is None:
             return None, None
         
         recent = df.tail(lookback)
-        col = 'High' if swing_type == 'high' else 'Low'
-        nearest_val = None
-        nearest_idx = None
-        min_dist = float('inf')
         
-        for i in range(1, len(recent) - 1):
-            if swing_type == 'high':
-                is_peak = (recent[col].iloc[i] > recent[col].iloc[i-1] and
-                          recent[col].iloc[i] >= recent[col].iloc[i+1])
-            else:
-                is_peak = (recent[col].iloc[i] < recent[col].iloc[i-1] and
-                          recent[col].iloc[i] <= recent[col].iloc[i+1])
-            
-            if is_peak:
-                dist = abs(current_price - recent[col].iloc[i])
-                if dist < min_dist:
-                    min_dist = dist
-                    nearest_val = recent[col].iloc[i]
-                    nearest_idx = recent.index[i]
-        
-        return nearest_val, nearest_idx
+        if swing_type == 'high':
+            swings = recent[recent['IsSwingHigh'] == True]
+            if len(swings) == 0:
+                return None, None
+            distances = abs(swings['SwingHigh'] - current_price)
+            nearest_idx = distances.idxmin()
+            return swings.loc[nearest_idx, 'SwingHigh'], nearest_idx
+        else:
+            swings = recent[recent['IsSwingLow'] == True]
+            if len(swings) == 0:
+                return None, None
+            distances = abs(swings['SwingLow'] - current_price)
+            nearest_idx = distances.idxmin()
+            return swings.loc[nearest_idx, 'SwingLow'], nearest_idx
     
     def calculate_atr(self, df, period=14):
         """Calculate ATR (Average True Range)"""
@@ -957,11 +951,29 @@ class RSILiveTrader:
         if nearest_low:
             logger.info(f"{instrument}: [SWING] Nearest_low={nearest_low:.5f}, dist={abs(current_price-nearest_low)/pip_mult:.1f}pips")
         
+        # Price-action trend filter: check last 6 H4 bars (24h) direction
+        trend_bar_count = 6
+        if len(df_h4) > trend_bar_count:
+            prev_highs = df_h4.tail(trend_bar_count)['High']
+            prev_lows = df_h4.tail(trend_bar_count)['Low']
+            recent_uptrend = prev_highs.iloc[-1] > prev_highs.iloc[0]
+            recent_downtrend = prev_lows.iloc[-1] < prev_lows.iloc[0]
+            
+            if recent_uptrend:
+                logger.info(f"{instrument}: [TREND] Last {trend_bar_count} highs UP - price trending up. Skipping SHORT entries.")
+            if recent_downtrend:
+                logger.info(f"{instrument}: [TREND] Last {trend_bar_count} lows DOWN - price trending down. Skipping LONG entries.")
+            if not recent_uptrend and not recent_downtrend:
+                logger.info(f"{instrument}: [TREND] Last {trend_bar_count} bars mixed - no trend filter active.")
+        else:
+            recent_uptrend = False
+            recent_downtrend = False
+        
         best_dist = 999
         best_type = None
         
-        # Check SHORT at swing_high (resistance rejection)
-        if nearest_high is not None:
+        # Check SHORT at swing_high (resistance rejection) — skip if in uptrend
+        if nearest_high is not None and not recent_uptrend:
             dist_to_high = abs(current_price - nearest_high) / pip_mult
             
             # Counter-trend SHORT (tight entry + RSI)
@@ -984,8 +996,8 @@ class RSILiveTrader:
                     best_type = 'MEAN_REV_SHORT'
                     logger.info(f"{instrument}: [SIGNAL] Mean-reversion SHORT at {nearest_high:.5f} ({dist_to_high:.1f}pips, no RSI)")
         
-        # Check LONG at swing_low (support bounce) — INDEPENDENT
-        if nearest_low is not None:
+        # Check LONG at swing_low (support bounce) — INDEPENDENT, skip if in downtrend
+        if nearest_low is not None and not recent_downtrend:
             dist_to_low = abs(current_price - nearest_low) / pip_mult
             
             # Counter-trend LONG (tight entry + RSI)
@@ -1522,6 +1534,10 @@ class RSILiveTrader:
                 with open('results/trade_history.json', 'w') as f:
                     json.dump(self.trade_history, f, indent=2)
                 logger.info(f"{instrument}: Trade history saved to file")
+                
+                # Reset cooldown so new signals wait 4h before firing again
+                self.last_signal_time[instrument] = datetime.now()
+                logger.info(f"{instrument}: Cooldown reset - signals blocked for 4 hours")
             else:
                 logger.warning(f"{instrument}: Close order response empty")
                 

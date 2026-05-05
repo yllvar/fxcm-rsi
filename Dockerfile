@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260505-v6.0-ORDER-FIX
+ARG CACHE_BUST=20260505-v6.1-FIXES
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
