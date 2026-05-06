@@ -1417,6 +1417,10 @@ class RSILiveTrader:
         logger.info("SANITY CHECKS COMPLETE - Starting main loop")
         logger.info("="*60)
         
+        # Clear any stale cooldown state from previous runs
+        self.last_signal_time = {}
+        logger.info("Cooldown state cleared - fresh start")
+        
         logger.info("Starting main trading loop")
         
         try:
