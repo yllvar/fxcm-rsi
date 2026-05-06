@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260506-v6.5-15m-SIGNALS
+ARG CACHE_BUST=20260506-v6.6-REWRITE
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
