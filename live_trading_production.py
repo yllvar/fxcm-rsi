@@ -473,12 +473,12 @@ class RSILiveTrader:
         if nearest_high_pre is not None:
             dist_to_high_pips = abs(current_price - nearest_high_pre) / pip_mult
             if dist_to_high_pips < 5:
-                logger.debug(f"{instrument}: Skipping — distance {dist_to_high_pips:.1f}p < 5p from high")
+                logger.info(f"{instrument}: P1 filtered — distance {dist_to_high_pips:.1f}p < 5p from high")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         if nearest_low_pre is not None:
             dist_to_low_pips = abs(current_price - nearest_low_pre) / pip_mult
             if dist_to_low_pips < 5:
-                logger.debug(f"{instrument}: Skipping — distance {dist_to_low_pips:.1f}p < 5p from low")
+                logger.info(f"{instrument}: P1 filtered — distance {dist_to_low_pips:.1f}p < 5p from low")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
         # Check spread
