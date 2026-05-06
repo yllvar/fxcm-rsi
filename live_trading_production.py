@@ -28,11 +28,11 @@ os.makedirs('results', exist_ok=True)
 
 import sys
 
-# Separate log levels: console=WARNING (Railway), file=INFO (detailed)
+# Separate log levels: console=INFO (Railway), file=INFO (detailed)
 logger_file = logging.FileHandler('logs/live_trading.log')
 logger_file.setLevel(logging.INFO)
 logger_console = logging.StreamHandler(sys.stdout)
-logger_console.setLevel(logging.WARNING)
+logger_console.setLevel(logging.INFO)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -396,7 +396,7 @@ class RSILiveTrader:
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
         """
-        logger.info(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
+        logger.debug(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
