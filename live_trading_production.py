@@ -1,33 +1,11 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v5.10.2 (For Railway)
+LIVE TRADING - Hybrid Approach v6.5 (For Railway)
 
-Strategy v5.10.2 Changes (May 4, 2026):
-- VERSION string SINGLE SOURCE OF TRUTH - Now defined at line 165
-- Fixed cosmetic log strings - All log now says v5.10.2 consistently
-- Added STARTUP SANITY CHECKS - Verify pairs connect, test signal, log config
- LIMIT ENTRY FIX - Changed from LIMIT to LIMIT_ENTRY for proper execution
- 
- Problem identified:
- - LIMIT order type was rejected without TradeID parameter
- - Changed to LIMIT_ENTRY which properly creates entry limit orders
- - Verified working in live trading April 29, 2026
-
- Additional fixes:
-
-Previous v5.8 Changes (April 28, 2026):
- LIMIT ORDER AT SWING LEVEL - Fix entry price to be at swing level, not current price
- 
- Problem identified:
- - Market orders executed at current price (15-48 pips past swing level) causing poor entry
- - Limit orders at swing level fill 89% of the time and improve win rate from 30-45% to 72-75%
- 
- Fix:
- - Use LIMIT order at swing_high/swing_low instead of MARKET at offer.ask/bid
- - Entry price now exactly at swing level (0 pips past)
- - Same signal detection logic (HYBRID approach) unchanged
- 
- Strategy v5.7 Changes (April 23, 2026):
+Strategy v6.5 Changes (May 6, 2026):
+- SIGNAL TIMEFRAME changed from H1 to m15 for RSI/ATR/swing detection
+- COOLDOWN reduced from 4h to 30min (COOLDOWN_MINUTES=30)
+- Entry type unchanged: LIMIT_ENTRY at swing level
  ENTRY DISTANCE FILTER BUG FIX
  
  Bug identified (April 23, 2026):
@@ -163,7 +141,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "6.3"  # MR + Breakout: both directions, trend-filtered
+VERSION = "6.5"  # MR + Breakout: switched to 15m signals, 30-min cooldown
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
@@ -171,6 +149,9 @@ TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
 TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
 COMPOUND_PCT = 10  # Kelly criterion for safe growth
+SIGNAL_TIMEFRAME = 'm15'  # 15-minute data for RSI, ATR, and swing detection
+SIGNAL_DAYS = 2  # Days of signal data to fetch
+COOLDOWN_MINUTES = 30  # Cooldown between signals on same pair
 CHECK_INTERVAL = 10  # Reduced from 30s to 10s to catch price spikes faster
 
 # v3.5 strategy thresholds (April 10, 2026)
@@ -599,37 +580,35 @@ class RSILiveTrader:
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         
-        # Get H4 data for swing points and trend
+        # Get H4 data for ADX/DI and trend
         df_h4 = self.get_historical_data(instrument, 'H4', days=10)
-        if df_h4 is None or len(df_h4) < 30:
+        if df_h4 is None or len(df_h4) < 20:
             return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
-        df_h4 = self.calculate_rsi(df_h4, RSI_PERIOD)
         df_h4 = self.calculate_adx(df_h4, 14)
-        df_h4 = self.calculate_swing_points(df_h4, lookback=3)
         
-        # Get H1 data for RSI confirmation and ATR
-        df_h1 = self.get_historical_data(instrument, 'H1', days=5)
-        if df_h1 is None or len(df_h1) < 30:
+        # Get m15 data for RSI confirmation, ATR, and swing detection
+        df_signal = self.get_historical_data(instrument, SIGNAL_TIMEFRAME, days=SIGNAL_DAYS)
+        if df_signal is None or len(df_signal) < 30:
             return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
-        df_h1 = self.calculate_rsi(df_h1, RSI_PERIOD)
-        df_h1 = self.calculate_atr(df_h1, ATR_PERIOD)
-        df_h1 = self.calculate_swing_points(df_h1, lookback=3)
+        df_signal = self.calculate_rsi(df_signal, RSI_PERIOD)
+        df_signal = self.calculate_atr(df_signal, ATR_PERIOD)
+        df_signal = self.calculate_swing_points(df_signal, lookback=3)
         
-        # Get current H1 ATR for SL calculation (v5.4)
-        h1_atr = df_h1['ATR'].iloc[-1] if 'ATR' in df_h1.columns and not pd.isna(df_h1['ATR'].iloc[-1]) else 0
+        # Get current m15 ATR for SL calculation
+        sig_atr = df_signal['ATR'].iloc[-1] if 'ATR' in df_signal.columns and not pd.isna(df_signal['ATR'].iloc[-1]) else 0
         
         # Calculate ATR-based SL distance
-        if h1_atr > 0:
-            atr_sl_pips = (h1_atr / pip_mult) * ATR_SL_MULTIPLIER
+        if sig_atr > 0:
+            atr_sl_pips = (sig_atr / pip_mult) * ATR_SL_MULTIPLIER
             sl_pips = max(atr_sl_pips, MIN_SL_PIPS)
-            logger.info(f"{instrument}: [ATR SL] ATR_H1={h1_atr:.5f} ({h1_atr/pip_mult:.1f} pips), ATR SL={atr_sl_pips:.1f} pips, Final SL={sl_pips:.1f} pips (min={MIN_SL_PIPS})")
+            logger.info(f"{instrument}: [ATR SL] ATR_{SIGNAL_TIMEFRAME}={sig_atr:.5f} ({sig_atr/pip_mult:.1f} pips), ATR SL={atr_sl_pips:.1f} pips, Final SL={sl_pips:.1f} pips (min={MIN_SL_PIPS})")
         else:
             sl_pips = MIN_SL_PIPS
             logger.warning(f"{instrument}: [ATR SL] ATR unavailable, using minimum SL={MIN_SL_PIPS} pips")
         
-        # Get current H4 bar (previous confirmed)
+        # Get current H4 bar (previous) for ADX/DI
         h4_previous = df_h4.iloc[-2]
         adx_value = h4_previous['ADX'] if not pd.isna(h4_previous['ADX']) else 0
         
@@ -655,9 +634,9 @@ class RSILiveTrader:
         trend_direction = 'UP' if plus_di > minus_di else 'DOWN'
         logger.info(f"{instrument}: [TREND] Direction: {trend_direction}")
         
-        # Get current H1 bar for RSI
-        h1_current = df_h1.iloc[-1]
-        rsi_value = h1_current['RSI']
+        # Get current m15 bar for RSI
+        sig_current = df_signal.iloc[-1]
+        rsi_value = sig_current['RSI']
         
         if pd.isna(rsi_value):
             return None, None, 'UNKNOWN', adx_value, None, None, sl_pips
@@ -676,60 +655,26 @@ class RSILiveTrader:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
             return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips
         
-        # Get recent swing points from H4 (default)
-        swing_high, swing_high_idx = self.get_recent_swing(df_h4, swing_type='high')
-        swing_low, swing_low_idx = self.get_recent_swing(df_h4, swing_type='low')
+        # Get recent swing points from m15
+        swing_high, swing_high_idx = self.get_recent_swing(df_signal, swing_type='high')
+        swing_low, swing_low_idx = self.get_recent_swing(df_signal, swing_type='low')
         
-        # v5.10.1: CRASH RECOVERY - If price moved >200 pips from H4 swing, use H1 levels
-        crash_threshold = 200  # pips
-        use_h1_swing = False
-        proxy_swing = False
+        # Since m15 swings are responsive (<45 min), no crash mode fallback needed
+        swing_source = SIGNAL_TIMEFRAME
         
+        # m15 swings are responsive (<45 min), no crash mode needed
         if swing_high is not None and swing_low is not None:
             dist_to_high = abs(current_price - swing_high) / pip_mult
             dist_to_low = abs(current_price - swing_low) / pip_mult
-            
-            if dist_to_high > crash_threshold or dist_to_low > crash_threshold:
-                logger.info(f"{instrument}: [CRASH MODE] Price {current_price:.5f} is {max(dist_to_high, dist_to_low):.1f} pips from H4 swing - trying H1")
-                # Use H1 swing levels (more responsive to crashes)
-                h1_high, h1_high_idx = self.get_recent_swing(df_h1, swing_type='high')
-                h1_low, h1_low_idx = self.get_recent_swing(df_h1, swing_type='low')
-                
-                # v5.10.2: If H1 is ALSO stale (>200 pips), use current price as proxy
-                if h1_high is not None and h1_low is not None:
-                    h1_dist_high = abs(current_price - h1_high) / pip_mult
-                    h1_dist_low = abs(current_price - h1_low) / pip_mult
-                    
-                    if h1_dist_high > crash_threshold or h1_dist_low > crash_threshold:
-                        logger.info(f"{instrument}: [CRASH MODE] H1 levels ALSO stale (high={h1_dist_high:.1f}, low={h1_dist_low:.1f} pips) - using proxy")
-                        # Use current price ± 50 pips as proxy swing levels
-                        swing_high = current_price + (50.0 * pip_mult)
-                        swing_low = current_price - (50.0 * pip_mult)
-                        proxy_swing = True
-                        use_h1_swing = True
-                    else:
-                        swing_high, swing_low = h1_high, h1_low
-                        use_h1_swing = True
-                else:
-                    # H1 returned None - use proxy
-                    logger.info(f"{instrument}: [CRASH MODE] H1 levels None - using proxy")
-                    swing_high = current_price + (50.0 * pip_mult)
-                    swing_low = current_price - (50.0 * pip_mult)
-                    proxy_swing = True
-                    use_h1_swing = True
         
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
             return None, rsi_value, 'NO_SWING', adx_value, None, None
         
-        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')})")
-        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f} ({'PROXY' if proxy_swing else ('H1' if use_h1_swing else 'H4')} swing)")
+        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({swing_source})")
+        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f}")
         
-        # v5.10.1: CRASH RECOVERY - If >200 pips from H4, use H1 and relax thresholds
-        crash_mode = use_h1_swing  # Already using H1 because of crash
-        if crash_mode:
-            logger.info(f"{instrument}: [CRASH MODE] Using H1 swing levels for recovery (>{crash_threshold} pips from H4)")
-        
+        # Determine regime (for logging only, not used for signal)
         # Determine regime (for logging only, not used for signal)
         if adx_value >= ADX_STRONG_TREND:
             regime = 'TREND'
@@ -746,8 +691,8 @@ class RSILiveTrader:
         # No DI filter, no breakout, no counter-trend. Just mean-reversion.
         # Use get_nearest_swing for closer levels than get_recent_swing
         
-        nearest_high, _ = self.get_nearest_swing(df_h4, 'high', current_price)
-        nearest_low, _ = self.get_nearest_swing(df_h4, 'low', current_price)
+        nearest_high, _ = self.get_nearest_swing(df_signal, 'high', current_price)
+        nearest_low, _ = self.get_nearest_swing(df_signal, 'low', current_price)
         
         if nearest_high:
             logger.info(f"{instrument}: [SWING] Nearest_high={nearest_high:.5f}, dist={abs(current_price-nearest_high)/pip_mult:.1f}pips")
@@ -1017,7 +962,7 @@ class RSILiveTrader:
             logger.info(f"{instrument}: [OK] {signal} signal in {regime} regime (ADX={adx_str}, Level={level_str})")
             
             last_time = self.last_signal_time.get(instrument)
-            if last_time and (datetime.now() - last_time).total_seconds() < 4 * 3600:
+            if last_time and (datetime.now() - last_time).total_seconds() < COOLDOWN_MINUTES * 60:
                 logger.info(f"{instrument}: Cooldown active, skipping")
                 results.append({'instrument': instrument, 'status': 'cooldown'})
                 continue
@@ -1250,9 +1195,9 @@ class RSILiveTrader:
                     json.dump(self.trade_history, f, indent=2)
                 logger.info(f"{instrument}: Trade history saved to file")
                 
-                # Reset cooldown so new signals on this pair wait 4h after close
+                # Reset cooldown so new signals on this pair wait COOLDOWN_MINUTES after close
                 self.last_signal_time[instrument] = datetime.now()
-                logger.info(f"{instrument}: Cooldown reset - signals blocked for 4 hours")
+                logger.info(f"{instrument}: Cooldown reset - signals blocked for {COOLDOWN_MINUTES} minutes")
             else:
                 logger.warning(f"{instrument}: Close order response empty")
                 

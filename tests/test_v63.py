@@ -76,7 +76,7 @@ def mock_historical(trader, df_h4, df_h1):
     real_func = trader.get_historical_data
     def _mock(instrument, timeframe, days=30):
         if timeframe == 'H4': return df_h4.copy()
-        if timeframe == 'H1': return df_h1.copy()
+        if timeframe in ('H1', 'm15'): return df_h1.copy()
         return real_func(instrument, timeframe, days)
     trader.get_historical_data = _mock
 
