@@ -607,17 +607,20 @@ class RSILiveTrader:
                 orders_table = self.fx.get_table(ForexConnect.ORDERS)
                 for i in range(orders_table.size):
                     order = orders_table.get_row(i)
-                    if instrument is None or order.instrument == instrument:
+                    order_instr = getattr(order, 'instrument', None)
+                    if order_instr is None:
+                        continue
+                    if instrument is None or order_instr == instrument:
                         positions.append({
                             'trade_id': order.order_id,
-                            'instrument': order.instrument,
+                            'instrument': order_instr,
                             'amount': order.amount,
                             'open_rate': order.rate,
                             'direction': 'LONG' if order.buy_sell == 'B' else 'SHORT',
                             'status': 'PENDING'
                         })
             except Exception as e:
-                logger.error(f"Error checking ORDERS: {e}")
+                logger.debug(f"ORDERS check skipped: {e}")
             
             return positions
         except Exception as e:
@@ -1104,7 +1107,8 @@ class RSILiveTrader:
             orphaned = 0
             for i in range(orders_table.size):
                 order = orders_table.get_row(i)
-                if order.instrument in PAIRS:
+                order_instr = getattr(order, 'instrument', None)
+                if order_instr and order_instr in PAIRS:
                     cancel_request = self.fx.create_order_request(
                         command=fxcorepy.Constants.Commands.CREATE_CONDITIONAL_ORDER,
                         order_type=fxcorepy.Constants.Orders.REMOVE_ORDER,
@@ -1168,11 +1172,12 @@ class RSILiveTrader:
             orders_table = self.fx.get_table(ForexConnect.ORDERS)
             for i in range(orders_table.size):
                 order = orders_table.get_row(i)
-                if order.instrument in PAIRS:
-                    self.last_signal_time[order.instrument] = datetime.now()
-                    logger.info(f"{order.instrument}: Cooldown set from pending order")
+                order_instr = getattr(order, 'instrument', None)
+                if order_instr and order_instr in PAIRS:
+                    self.last_signal_time[order_instr] = datetime.now()
+                    logger.info(f"{order_instr}: Cooldown set from pending order")
         except Exception as e:
-            logger.warning(f"Cooldown init from ORDERS skipped: {e}")
+            logger.debug(f"Cooldown init from ORDERS skipped: {e}")
         
         # Diagnostic: count existing positions
         try:
