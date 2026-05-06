@@ -1,15 +1,96 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v6.4 (For Railway)
+LIVE TRADING - Hybrid Approach v5.10.2 (For Railway)
 
-Strategy v6.4 Changes (May 6, 2026):
-- BREAKOUT FIX: Changed from LIMIT_ENTRY to STOP_ENTRY for breakout signals
-  - Breakout LONG: STOP_ENTRY above swing_high (follow momentum)
-  - Breakout SHORT: STOP_ENTRY below swing_low (follow momentum)
-  - MR signals unchanged: LIMIT_ENTRY at swing level (proven 79.6% WR)
-  - Previous bug: ALL signals used LIMIT_ENTRY, causing breakout orders to fill on pullbacks/reversals instead of momentum continuation
-- Added BREAKOUT_ENTRY_OFFSET_PIPS = 3 pips for STOP entry confirmation
-"""
+Strategy v5.10.2 Changes (May 4, 2026):
+- VERSION string SINGLE SOURCE OF TRUTH - Now defined at line 165
+- Fixed cosmetic log strings - All log now says v5.10.2 consistently
+- Added STARTUP SANITY CHECKS - Verify pairs connect, test signal, log config
+ LIMIT ENTRY FIX - Changed from LIMIT to LIMIT_ENTRY for proper execution
+ 
+ Problem identified:
+ - LIMIT order type was rejected without TradeID parameter
+ - Changed to LIMIT_ENTRY which properly creates entry limit orders
+ - Verified working in live trading April 29, 2026
+
+ Additional fixes:
+
+Previous v5.8 Changes (April 28, 2026):
+ LIMIT ORDER AT SWING LEVEL - Fix entry price to be at swing level, not current price
+ 
+ Problem identified:
+ - Market orders executed at current price (15-48 pips past swing level) causing poor entry
+ - Limit orders at swing level fill 89% of the time and improve win rate from 30-45% to 72-75%
+ 
+ Fix:
+ - Use LIMIT order at swing_high/swing_low instead of MARKET at offer.ask/bid
+ - Entry price now exactly at swing level (0 pips past)
+ - Same signal detection logic (HYBRID approach) unchanged
+ 
+ Strategy v5.7 Changes (April 23, 2026):
+ ENTRY DISTANCE FILTER BUG FIX
+ 
+ Bug identified (April 23, 2026):
+ - Entry distance was using WRONG formula: (current_price - swing_high) for LONG
+ - This gave NEGATIVE values which ALWAYS PASSED the filter (> 30)
+ - Filter was completely non-functional for LONG positions
+ 
+ Fix:
+ - Use abs() to get positive distance for both LONG and SHORT
+ - Entry distance now correctly measures reentry distance after breakout
+ 
+ Previous v5.4 Changes (April 18, 2026):
+ ATR-BASED STOP LOSS with trailing stop
+ 
+ Based on backtest results (90 days, 3 pairs):
+ - Fixed 20/20: 608 trades, 64.0% WR, 2,050 pips, PF 1.47
+ - ATR 1.5x SL H1 + Trail: 586 trades, 73.5% WR, 2,274 pips, PF 1.46
+ - ATR 1.5x SL H1 Min25 + Trail: 581 trades, 75.0% WR, 2,442 pips, PF 1.50 ✅ BEST
+ 
+ Key changes:
+ - SL = max(ATR_H1 * 1.5, 25 pips) instead of fixed 20 pips
+ - Minimum SL of 25 pips prevents ultra-tight stops in low volatility
+ - Trailing stop: activate at +15 pips, move SL to +5 pips (unchanged from v5.3)
+ - TP remains fixed at 20 pips
+ 
+ Strategy v5.3 Changes (April 17, 2026):
+ PROPER TRAILING STOP - At +15 pips, move SL to +5 pips (don't close)
+ 
+ Previous behavior (v5.1): Close position at +15 pips
+ New behavior (v5.3): At +15 pips, activate trailing SL at +5 pips
+ 
+ Expected outcomes:
+ - Best case: +20 pips (TP)
+ - Worst case (after trailing): +5 pips
+ - Worst case (before trailing): varies by ATR (avg ~34 pips)
+ 
+ Strategy v5.1 Changes (April 16, 2026):
+ ENTRY DISTANCE FILTER - Prevents late entries when price is > 30 pips from swing point
+ 
+ Strategy v5.0 Changes (April 16, 2026):
+ HYBRID APPROACH - Price action + RSI confirmation + DI trend filter
+ 
+ HYBRID APPROACH:
+ - Trigger: Price breaks swing high/low
+ - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
+ - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
+ 
+ Key Insight:
+ - RSI extremes (30/70) are too rare and lagging
+ - RSI mid-range (40-60) with price action is more reliable
+ - Price action as trigger = better timing, less lag
+ 
+ Session Filter: DISABLED - Trade all sessions with better signal quality
+ 
+ Trading Pairs:
+ - EUR/JPY, GBP/JPY, AUD/JPY
+ 
+ Risk Management:
+ - Position sizing: 10% Kelly
+ - TP: 20 pips, SL: 20 pips
+ - Trailing stop: At +15 pips, move SL to +5 pips
+ - Max 3 positions globally
+ """
 
 import sys
 import os
@@ -82,7 +163,7 @@ SMA_PERIOD = 20
 TP_PIPS = 20  # Fixed TP target
 SL_PIPS = 25  # DEPRECATED - now ATR-based with MIN_SL_PIPS as floor
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor) - backtested: 75% WR, PF 1.50
-VERSION = "6.4"  # MR + Breakout: STOP_ENTRY for breakouts, LIMIT_ENTRY for MR
+VERSION = "6.3"  # MR + Breakout: both directions, trend-filtered
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 SCALE_OUT_PIPS = 20  # Match TP
@@ -90,7 +171,6 @@ TRAIL_PIPS = 10
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
 TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
 COMPOUND_PCT = 10  # Kelly criterion for safe growth
-BREAKOUT_ENTRY_OFFSET_PIPS = 3  # pips above/below swing level for STOP entry
 CHECK_INTERVAL = 10  # Reduced from 30s to 10s to catch price spikes faster
 
 # v3.5 strategy thresholds (April 10, 2026)
@@ -769,8 +849,8 @@ class RSILiveTrader:
             logger.error(f"Error getting positions: {e}")
             return []
     
-    def place_order(self, instrument, direction, entry_level, sl_pips=None, level_type=None):
-        """Place LIMIT or STOP order at swing level with TP/SL"""
+    def place_order(self, instrument, direction, entry_level, sl_pips=None):
+        """Place LIMIT order at swing level with TP/SL (v5.8: LIMIT at swing)"""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
@@ -799,24 +879,29 @@ class RSILiveTrader:
             
             logger.info(f"  SL calculation: {sl_pips:.1f} pips (ATR-based, min={MIN_SL_PIPS})")
             
-            # Determine order type based on signal
-            is_breakout = level_type and 'BREAK' in level_type
-            order_type_str = 'STOP' if is_breakout else 'LIMIT'
+            # v5.8: Use LIMIT order at swing level, not MARKET at current price
+            if direction == 'LONG':
+                entry_price = entry_level  # Enter at swing_high, not current price
+                sl_price = entry_price - (sl_pips * pip_mult)
+                tp_price = entry_price + (TP_PIPS * pip_mult)
+                buy_sell = fxcorepy.Constants.BUY
+            else:
+                entry_price = entry_level  # Enter at swing_low, not current price
+                sl_price = entry_price + (sl_pips * pip_mult)
+                tp_price = entry_price - (TP_PIPS * pip_mult)
+                buy_sell = fxcorepy.Constants.SELL
             
             logger.info(f"\n{'='*60}")
             logger.info(f"PLACING ORDER: {instrument} {direction}")
             logger.info(f"{'='*60}")
-            logger.info(f"  Type: {order_type_str}_ENTRY (level={level_type})")
             logger.info(f"  Entry: {entry_price:.5f}")
             logger.info(f"  TP: {tp_price:.5f} ({TP_PIPS} pips)")
             logger.info(f"  SL: {sl_price:.5f} ({sl_pips:.1f} pips - ATR-based)")
             logger.info(f"  Amount: {amount} units")
             
-            order_type = fxcorepy.Constants.Orders.STOP_ENTRY if is_breakout else fxcorepy.Constants.Orders.LIMIT_ENTRY
-            
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,
-                order_type=order_type,
+                order_type=fxcorepy.Constants.Orders.LIMIT_ENTRY,
                 OFFER_ID=offer.offer_id,
                 ACCOUNT_ID=account.account_id,
                 BUY_SELL=buy_sell,
@@ -950,7 +1035,7 @@ class RSILiveTrader:
             logger.info(f"Session: {current_session} (UTC {current_hour:02d}:00)")
             logger.info(f"{'='*60}")
             
-            order_id = self.place_order(instrument, signal, entry_level, sl_pips=sl_pips, level_type=level_type)
+            order_id = self.place_order(instrument, signal, entry_level, sl_pips=sl_pips)
             
             if order_id:
                 self.last_signal_time[instrument] = datetime.now()

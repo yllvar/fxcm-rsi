@@ -1,4 +1,4 @@
-ARG CACHE_BUST=20260506-v6.4-STOP-ENTRY
+ARG CACHE_BUST=20260506-v6.3-COOLDOWN-RESET
 FROM python:3.7-slim
 
 # Force rebuild v5 - Python 3.7 for forexconnect
