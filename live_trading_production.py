@@ -605,20 +605,40 @@ class RSILiveTrader:
             # Also check ORDERS table for pending LIMIT/STOP entries
             try:
                 orders_table = self.fx.get_table(ForexConnect.ORDERS)
+                if orders_table.size == 0:
+                    return positions
+                
+                # Build offer_id → instrument mapping from OFFERS
+                offers_table = self.fx.get_table(ForexConnect.OFFERS)
+                offer_map = {}
+                for k in range(offers_table.size):
+                    off = offers_table.get_row(k)
+                    offer_map[off.offer_id] = off.instrument
+                
+                # Get column indices for ORDERS
+                cols = orders_table.get_row(0).columns
+                col_names = [cols.get(i).id for i in range(cols.size)]
+                offer_idx = col_names.index('offer_id')
+                buy_sell_idx = col_names.index('buy_sell')
+                amount_idx = col_names.index('amount')
+                rate_idx = col_names.index('rate')
+                
                 for i in range(orders_table.size):
                     order = orders_table.get_row(i)
-                    order_instr = getattr(order, 'instrument', None)
-                    if order_instr is None:
+                    offer_id = str(order.get_cell(offer_idx))
+                    instr = offer_map.get(offer_id)
+                    if instr is None:
                         continue
-                    if instrument is None or order_instr == instrument:
-                        positions.append({
-                            'trade_id': order.order_id,
-                            'instrument': order_instr,
-                            'amount': order.amount,
-                            'open_rate': order.rate,
-                            'direction': 'LONG' if order.buy_sell == 'B' else 'SHORT',
-                            'status': 'PENDING'
-                        })
+                    if instrument is not None and instr != instrument:
+                        continue
+                    positions.append({
+                        'trade_id': order.get_cell(0),
+                        'instrument': instr,
+                        'amount': order.get_cell(amount_idx),
+                        'open_rate': order.get_cell(rate_idx),
+                        'direction': 'LONG' if order.get_cell(buy_sell_idx) == 'B' else 'SHORT',
+                        'status': 'PENDING'
+                    })
             except Exception as e:
                 logger.debug(f"ORDERS check skipped: {e}")
             
@@ -1104,22 +1124,37 @@ class RSILiveTrader:
         # Cleanup orphaned pending orders from previous deployments
         try:
             orders_table = self.fx.get_table(ForexConnect.ORDERS)
-            orphaned = 0
-            for i in range(orders_table.size):
-                order = orders_table.get_row(i)
-                order_instr = getattr(order, 'instrument', None)
-                if order_instr and order_instr in PAIRS:
-                    cancel_request = self.fx.create_order_request(
-                        command=fxcorepy.Constants.Commands.CREATE_CONDITIONAL_ORDER,
-                        order_type=fxcorepy.Constants.Orders.REMOVE_ORDER,
-                        ORDER_ID=order.order_id
-                    )
-                    self.fx.send_request(cancel_request)
-                    orphaned += 1
-            if orphaned > 0:
-                logger.warning(f"Cleaned up {orphaned} orphaned pending orders at startup")
+            if orders_table.size > 0:
+                # Build offer_id → instrument mapping
+                offers_table = self.fx.get_table(ForexConnect.OFFERS)
+                offer_map = {}
+                for k in range(offers_table.size):
+                    off = offers_table.get_row(k)
+                    offer_map[off.offer_id] = off.instrument
+                
+                # Get order column indices
+                cols = orders_table.get_row(0).columns
+                col_names = [cols.get(i).id for i in range(cols.size)]
+                offer_idx = col_names.index('offer_id')
+                
+                orphaned = 0
+                for i in range(orders_table.size):
+                    order = orders_table.get_row(i)
+                    oid = order.get_cell(0)
+                    ofr_id = str(order.get_cell(offer_idx))
+                    instr = offer_map.get(ofr_id)
+                    if instr and instr in PAIRS:
+                        cancel_request = self.fx.create_order_request(
+                            command=fxcorepy.Constants.Commands.CREATE_CONDITIONAL_ORDER,
+                            order_type=fxcorepy.Constants.Orders.REMOVE_ORDER,
+                            ORDER_ID=oid
+                        )
+                        self.fx.send_request(cancel_request)
+                        orphaned += 1
+                if orphaned > 0:
+                    logger.warning(f"Cleaned up {orphaned} orphaned pending orders at startup")
         except Exception as e:
-            logger.warning(f"Order cleanup skipped: {e}")
+            logger.debug(f"Order cleanup skipped: {e}")
         
         # ==========================================
         # STARTUP SANITY CHECKS
@@ -1170,12 +1205,25 @@ class RSILiveTrader:
         # Set cooldown for pairs with existing pending orders (prevent restart-triggered signals)
         try:
             orders_table = self.fx.get_table(ForexConnect.ORDERS)
-            for i in range(orders_table.size):
-                order = orders_table.get_row(i)
-                order_instr = getattr(order, 'instrument', None)
-                if order_instr and order_instr in PAIRS:
-                    self.last_signal_time[order_instr] = datetime.now()
-                    logger.info(f"{order_instr}: Cooldown set from pending order")
+            if orders_table.size > 0:
+                # Build offer_id → instrument mapping
+                offers_table = self.fx.get_table(ForexConnect.OFFERS)
+                offer_map = {}
+                for k in range(offers_table.size):
+                    off = offers_table.get_row(k)
+                    offer_map[off.offer_id] = off.instrument
+                
+                cols = orders_table.get_row(0).columns
+                col_names = [cols.get(i).id for i in range(cols.size)]
+                offer_idx = col_names.index('offer_id')
+                
+                for i in range(orders_table.size):
+                    order = orders_table.get_row(i)
+                    ofr_id = str(order.get_cell(offer_idx))
+                    instr = offer_map.get(ofr_id)
+                    if instr and instr in PAIRS:
+                        self.last_signal_time[instr] = datetime.now()
+                        logger.info(f"{instr}: Cooldown set from pending order")
         except Exception as e:
             logger.debug(f"Cooldown init from ORDERS skipped: {e}")
         
