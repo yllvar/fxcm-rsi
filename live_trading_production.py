@@ -59,13 +59,13 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor)
-VERSION = "6.6"  # Rewrite: ORDERs dedup, trade_id SL, swing fix, logging
+VERSION = "6.7"  # Corrected: H1 signals (was m15 in v6.5/v6.6)
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
 TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
-SIGNAL_TIMEFRAME = 'm15'  # 15-minute data for RSI, ATR, and swing detection
-SIGNAL_DAYS = 2  # Days of signal data to fetch
+SIGNAL_TIMEFRAME = 'H1'  # 1-hour data for RSI, ATR, and swing detection
+SIGNAL_DAYS = 5  # Days of signal data to fetch
 COOLDOWN_MINUTES = 30  # Cooldown between signals on same pair
 CHECK_INTERVAL = 10  # Interval between signal checks (seconds)
 MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown

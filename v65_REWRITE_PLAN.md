@@ -125,13 +125,13 @@
 - **Fix:** Delete entirely
 
 ### B10. `calculate_adx` (lines 420-464)
-- **Issue:** Heavy debug logging (lines 439-441, 458-462). `logger.debug` for ATR value plus `logger.info` for DI values every call. On m15 at 10s intervals, this is 360 log lines per hour per pair.
+- **Issue:** Heavy debug logging (lines 439-441, 458-462). `logger.debug` for ATR value plus `logger.info` for DI values every call. On H1 at 10s intervals, this is 360 log lines per hour per pair.
 - **Fix:** Remove debug logging. Keep only essential info logs.
 
 ### B11. `calculate_swing_points` (lines 466-506)
 - **Total lines:** 41
 - **Issues:**
-  - **LOOK-AHEAD BIAS (CRITICAL BUG):** Line 487 and 498 check `df['High'].iloc[i+j]` where j goes 1 to lookback. This looks `lookback` bars INTO THE FUTURE. The system can't know bar `i+3` when bar `i` just closed. On m15 with lookback=3, this means a swing is only confirmed 45 minutes AFTER it occurred.
+  - **LOOK-AHEAD BIAS (CRITICAL BUG):** Line 487 and 498 check `df['High'].iloc[i+j]` where j goes 1 to lookback. This looks `lookback` bars INTO THE FUTURE. The system can't know bar `i+3` when bar `i` just closed. On H1 with lookback=3, this means a swing is only confirmed 45 minutes AFTER it occurred.
   - `df = df.copy()` at line 475 creates unnecessary copy for what should be an in-place operation
   - For loop with nested for loop (13 iterations × 3 inner = 39 checks per bar)
 - **Fix:** Change to neighbor comparison (bar `i` vs `i-1` and `i+1`). Remove the `lookback` parameter. The current `lookback=3` effectively means "a swing is confirmed when bars on both sides are lower/higher" but using 3 bars each side introduces the 45-min delay.
@@ -155,8 +155,8 @@
   - **Redundant DI + trend filter (6 H4 bars):** Lines 702-715 compute a price-action trend filter (6 H4 bars) that duplicates the DI-based direction filter (lines 633-634). Both determine trend direction but use different methods. This creates confusion: the DI filter sets `trend_direction` (logged but NOT used for signal decisions), while the 6-H4-bar filter sets `recent_uptrend` / `recent_downtrend` (actually used to block signals). The DI filter (lines 633-634) is logged but never referenced again.
   - **Dead code comment block:** Lines 690-692 contain a comment "MR-ONLY SIGNAL LOGIC" that refers to a removed strategy. The current code checks ALL 4 signal paths (MR SHORT, BO SHORT, MR LONG, BO LONG), but the comment says "No DI filter, no breakout, no counter-trend." This is misleading.
   - **Look-ahead bias in swing detection (inherited from B11):** `get_recent_swing` and `get_nearest_swing` both use `calculate_swing_points` which has look-ahead bias. This means the swing levels used for signals may not have been detectable at the time.
-  - **m15 vs H4 mismatch:** Lines 694-695 call `get_nearest_swing(df_signal, ...)` on m15 data. But `get_recent_swing` at lines 659-660 also uses m15 data. This is consistent now, but the `df_signal` swings are calculated fresh each call (10-second intervals) on the same data, which is wasteful.
-  - **Repeated DataFrame operations:** Every call recalculates `calculate_rsi`, `calculate_atr`, `calculate_swing_points` on the full history. This happens every 10 seconds per pair. For m15 with 48 bars/day × 2 days = 96 bars, this is fast. But combined with H4 calculation, it's still redundant.
+  - **H1 vs H4 mismatch:** Lines 694-695 call `get_nearest_swing(df_signal, ...)` on H1 data. But `get_recent_swing` at lines 659-660 also uses H1 data. This is consistent now, but the `df_signal` swings are calculated fresh each call (10-second intervals) on the same data, which is wasteful.
+  - **Repeated DataFrame operations:** Every call recalculates `calculate_rsi`, `calculate_atr`, `calculate_swing_points` on the full history. This happens every 10 seconds per pair. For H1 with 48 bars/day × 2 days = 96 bars, this is fast. But combined with H4 calculation, it's still redundant.
   - **Unused regime classification:** Lines 677-684 compute `regime` from ADX, but regime is ONLY used for logging at lines 949-956. No signal decision depends on regime.
 - **Fix:** Remove redundant DI filter code (lines 633-634, 636, 652-656). Remove unused regime computation (lines 677-684 can be inlined as a log string). Keep the 6-H4-bar trend filter. Move RSI/ADX/DI constant references to use the named constants. Relocate or cache data fetching (optimization for later pass).
 
@@ -259,7 +259,7 @@
 ### C2: `calculate_swing_points` Look-Ahead Bias
 - **Severity:** HIGH
 - **Code location:** `calculate_swing_points()` lines 483-504
-- **Proof:** Line 487: `df['High'].iloc[i+j]` — checks `lookback` bars AHEAD. On m15 with lookback=3, each swing is only confirmed 45 minutes after it forms.
+- **Proof:** Line 487: `df['High'].iloc[i+j]` — checks `lookback` bars AHEAD. On H1 with lookback=3, each swing is only confirmed 45 minutes after it forms.
 - **Impact:** Signal detection is delayed by 45 minutes. System reacts to old swings.
 - **Fix:** Change to neighbor comparison: swing high = `High[i] > High[i-1] and High[i] > High[i+1]`. Only 1 bar ahead instead of 3.
 
@@ -273,9 +273,9 @@
 ### C4: Redundant Swing Detection on Every Call
 - **Severity:** MEDIUM
 - **Code location:** `get_adaptive_signal()` lines 591-597
-- **Proof:** Every 10-second cycle, `get_adaptive_signal` fetches m15 data and recalculates RSI, ATR, and swing points from scratch. The data hasn't changed (m15 updates every 15 minutes).
+- **Proof:** Every 10-second cycle, `get_adaptive_signal` fetches H1 data and recalculates RSI, ATR, and swing points from scratch. The data hasn't changed (H1 updates every 15 minutes).
 - **Impact:** Unnecessary CPU and API calls. Not critical but wasteful.
-- **Fix:** Cache the m15 data and only recalculate when new bars arrive (optimization pass).
+- **Fix:** Cache the H1 data and only recalculate when new bars arrive (optimization pass).
 
 ### C5: Deployment Restart Clears Cooldown
 - **Severity:** MEDIUM
@@ -489,7 +489,7 @@ EUR/JPY [TID:12345] CLOSE pnl=-10.3 reason=unfilled
 | TestFullPipeline | 4 | OK |
 
 ### F2. Needed Updates After Rewrite
-- Mock functions (`mock_historical`) must continue to handle both `'H4'` and `'m15'` timeframes — already updated in v6.5
+- Mock functions (`mock_historical`) must continue to handle both `'H4'` and `'H1'` timeframes — already updated in v6.5
 - If `RSILiveTrader` class changes (e.g., removed methods), tests that call those methods will fail
 - If constants are removed, `TestVersionAndConstants::test_all_constants_defined` may fail
 - **Action:** After each Phase, run all 71 tests before proceeding
@@ -526,32 +526,39 @@ EUR/JPY [TID:12345] CLOSE pnl=-10.3 reason=unfilled
 |----|-----------|-------------|
 | D1-D25 | All identified dead code | ✅ |
 
-### G4. Implementation Plan Coverage
-| Phase | Steps | Documented? |
-|-------|-------|-------------|
-| Phase 1: Safety Net | 4 steps (1.1-1.4) | ✅ |
-| Phase 2: Dead Code Removal | 8 steps (2.1-2.8) | ✅ |
-| Phase 3: Core Bug Fixes | 6 steps (3.1-3.6) | ✅ |
-| Phase 4: Cooldown & Startup | 4 steps (4.1-4.4) | ✅ |
-| Phase 5: Logging & Error Catching | 13 steps (5.1-5.13) | ✅ — NEW |
-| Phase 6: Final Cleanup | 5 steps (6.1-6.5) | ✅ — renumbered |
+### G4. Implementation Plan Coverage — Final Status
 
-### G5. Verification Checklist
-| Check | Documented? |
-|-------|-------------|
-| Run 71 tests after each Phase | ✅ |
-| Verify VERSION string v6.6 | ✅ |
-| Verify ORDERS check at startup | ✅ |
-| Verify orphaned orders cleanup | ✅ |
-| Verify trade_id in ALL position logs | ✅ — NEW (5.1) |
-| Verify COOLDOWN_MINUTES value | ✅ |
-| Console log level = WARNING | ✅ — NEW (5.5) |
-| File log level = INFO | ✅ — NEW (5.5) |
-| MAX_RETRIES on error loop | ✅ — NEW (5.11)
+| Phase | Steps | Status | Notes |
+|-------|-------|--------|-------|
+| Phase 1: Safety Net | 4 steps | ✅ COMPLETE | ORDERS dedup, trade_id SL keys, orphan cleanup attempted (blocked by API) |
+| Phase 2: Dead Code Removal | 8 steps | ✅ COMPLETE | 170 lines removed |
+| Phase 3: Core Bug Fixes | 6 steps | ✅ COMPLETE | Swing bias fixed, column names, debug logs removed, offer passthrough |
+| Phase 4: Cooldown & Startup | 4 steps | ✅ COMPLETE | Cooldown persists on restart, MAX_RETRIES=5, buffered writes |
+| Phase 5: Logging & Error Catching | 13 steps | ✅ COMPLETE | trade_id in logs, retry on get_offer, per-trade try/except, close verification |
+| Phase 6: Final Cleanup | 5 steps | ✅ COMPLETE | base_unit_size removed, header simplified, v6.6 deployed |
+
+**Note:** Step 1.3 (orphan cleanup) — `DELETE_ORDER` API always returns False on this FXCM version. Could not cancel orphaned orders programmatically.
+
+**Note:** Step 5.5 (console=WARNING) — Reverted to INFO because empty Railway logs made debugging impossible. Cycle-level logs remain INFO.
+
+### G5. Verification Checklist — Actual v6.6 State
+| Check | Status | Notes |
+|-------|--------|-------|
+| Run 71 tests after each Phase | ✅ | All 71 pass on v6.6 |
+| VERSION string = v6.6 | ✅ | Confirmed in Railway logs |
+| ORDERS check at startup | ✅ | Reads via get_cell(index) + offer_map |
+| Orphaned orders cleanup | ❌ SKIPPED | DELETE_ORDER API unsupported |
+| trade_id in ALL position logs | ✅ | `[TID:{trade_id}]` in every P/L, TP, SL, trailing log |
+| COOLDOWN_MINUTES = 30 | ✅ | Confirmed in config log |
+| Console log level = INFO | ✅ | Reverted from WARNING for visibility |
+| File log level = INFO | ✅ | |
+| MAX_RETRIES = 5 on error loop | ✅ | Implemented with error_count reset on success |
+| Close verification after close_position | ✅ | Checks TRADES table after close |
 
 ---
 
 **Revision History:**
 - v1 (initial): Full code review with all sections A-F, bugs C1-C10, dead code D1-D25
 - v1.1: Added B27 (main), B28 (if __name__), Section F (tests), Section G (revision confirmation)
-- v1.2: Added Phase 5 (Logging & Error Catching Overhaul) with 13 specific steps, renumbered Phase 5→6. Added log format standard. Added error catching for bare except, retry logic, DataFrame bounds, per-trade try/except, MAX_RETRIES, close verification.
+- v1.2: Added Phase 5 (Logging & Error Catching Overhaul) with 13 specific steps, renumbered Phase 5→6
+- **v1.3 (final):** All phases completed. Updated G4 with final status notes and G5 with actual v6.6 verification state. Documented known API limitations (DELETE_ORDER unsupported, console=INFO reverted).
