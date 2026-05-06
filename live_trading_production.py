@@ -1132,25 +1132,38 @@ class RSILiveTrader:
                     off = offers_table.get_row(k)
                     offer_map[off.offer_id] = off.instrument
                 
+                accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
+                acct_id = accounts_table.get_row(0).account_id if accounts_table.size > 0 else ''
+                
                 # Get order column indices
                 cols = orders_table.get_row(0).columns
                 col_names = [cols.get(i).id for i in range(cols.size)]
+                oid_idx = 0
                 offer_idx = col_names.index('offer_id')
+                bs_idx = col_names.index('buy_sell')
+                amt_idx = col_names.index('amount')
+                rate_idx = col_names.index('rate')
                 
                 orphaned = 0
                 for i in range(orders_table.size):
                     order = orders_table.get_row(i)
-                    oid = order.get_cell(0)
+                    oid = order.get_cell(oid_idx)
                     ofr_id = str(order.get_cell(offer_idx))
                     instr = offer_map.get(ofr_id)
                     if instr and instr in PAIRS:
-                        cancel_request = self.fx.create_order_request(
-                            command=fxcorepy.Constants.Commands.CREATE_CONDITIONAL_ORDER,
-                            order_type=fxcorepy.Constants.Orders.REMOVE_ORDER,
-                            ORDER_ID=oid
+                        cancel_req = self.fx.create_order_request(
+                            command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                            order_type=fxcorepy.Constants.Orders.LIMIT,
+                            OFFER_ID=ofr_id,
+                            ACCOUNT_ID=acct_id,
+                            ORDER_ID=oid,
+                            AMOUNT=order.get_cell(amt_idx),
+                            BUY_SELL=order.get_cell(bs_idx),
+                            RATE=order.get_cell(rate_idx)
                         )
-                        self.fx.send_request(cancel_request)
-                        orphaned += 1
+                        if cancel_req:
+                            self.fx.send_request(cancel_req)
+                            orphaned += 1
                 if orphaned > 0:
                     logger.warning(f"Cleaned up {orphaned} orphaned pending orders at startup")
         except Exception as e:
