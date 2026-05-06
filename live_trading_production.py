@@ -803,27 +803,6 @@ class RSILiveTrader:
             is_breakout = level_type and 'BREAK' in level_type
             order_type_str = 'STOP' if is_breakout else 'LIMIT'
             
-            if direction == 'LONG':
-                buy_sell = fxcorepy.Constants.BUY
-                if is_breakout:
-                    entry_price = entry_level + (BREAKOUT_ENTRY_OFFSET_PIPS * pip_mult)
-                    if offer and entry_price < offer.ask:
-                        entry_price = offer.ask + (0.5 * pip_mult)
-                else:
-                    entry_price = entry_level
-                sl_price = entry_price - (sl_pips * pip_mult)
-                tp_price = entry_price + (TP_PIPS * pip_mult)
-            else:
-                buy_sell = fxcorepy.Constants.SELL
-                if is_breakout:
-                    entry_price = entry_level - (BREAKOUT_ENTRY_OFFSET_PIPS * pip_mult)
-                    if offer and entry_price > offer.bid:
-                        entry_price = offer.bid - (0.5 * pip_mult)
-                else:
-                    entry_price = entry_level
-                sl_price = entry_price + (sl_pips * pip_mult)
-                tp_price = entry_price - (TP_PIPS * pip_mult)
-            
             logger.info(f"\n{'='*60}")
             logger.info(f"PLACING ORDER: {instrument} {direction}")
             logger.info(f"{'='*60}")
