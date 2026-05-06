@@ -59,7 +59,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor)
-VERSION = "6.7"  # Corrected: H1 signals (was m15 in v6.5/v6.6)
+VERSION = "6.7"  # P1: Skip 0-5p signal danger zone (84-86% WR)
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -465,6 +465,22 @@ class RSILiveTrader:
         
         current_price = float(offer.bid)
         
+        # Calculate distance to nearest swing levels (for P1 filter)
+        nearest_high_pre, _ = self.get_nearest_swing(df_signal, 'high', current_price)
+        nearest_low_pre, _ = self.get_nearest_swing(df_signal, 'low', current_price)
+        
+        # P1: Skip 0-5 pip danger zone — signals too close to swing level have lowest WR
+        if nearest_high_pre is not None:
+            dist_to_high_pips = abs(current_price - nearest_high_pre) / pip_mult
+            if dist_to_high_pips < 5:
+                logger.debug(f"{instrument}: Skipping — distance {dist_to_high_pips:.1f}p < 5p from high")
+                return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
+        if nearest_low_pre is not None:
+            dist_to_low_pips = abs(current_price - nearest_low_pre) / pip_mult
+            if dist_to_low_pips < 5:
+                logger.debug(f"{instrument}: Skipping — distance {dist_to_low_pips:.1f}p < 5p from low")
+                return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
+        
         # Check spread
         spread = (offer.ask - offer.bid) / pip_mult
         max_spread = PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0)
@@ -472,14 +488,14 @@ class RSILiveTrader:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
             return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips
         
-        # Get recent swing points from m15
+        # Get recent swing points from H1
         swing_high, swing_high_idx = self.get_recent_swing(df_signal, swing_type='high')
         swing_low, swing_low_idx = self.get_recent_swing(df_signal, swing_type='low')
         
-        # Since m15 swings are responsive (<45 min), no crash mode fallback needed
+        # H1 swings are responsive, no crash mode fallback needed
         swing_source = SIGNAL_TIMEFRAME
         
-        # m15 swings are responsive (<45 min), no crash mode needed
+        # H1 swings are responsive, no crash mode needed
         if swing_high is not None and swing_low is not None:
             dist_to_high = abs(current_price - swing_high) / pip_mult
             dist_to_low = abs(current_price - swing_low) / pip_mult
