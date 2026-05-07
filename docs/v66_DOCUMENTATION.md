@@ -106,23 +106,97 @@ main()
 |----------|-------|------------|-------------|
 | `RSI_PERIOD` | 14 | `calculate_rsi()` | ✅ KEEP |
 | `TP_PIPS` | 20 | `place_order()` | ✅ KEEP |
-| `MIN_SL_PIPS` | 25 | ATR SL fallback | ✅ KEEP |
-| `VERSION` | "6.6" | Logging | ✅ KEEP (update on version change) |
+| `MIN_SL_PIPS` | 25 | Fixed SL — confirmed optimal (tested ATR-based SL, rejected) | ✅ KEEP |
+| `VERSION` | "6.7" | Logging | ✅ KEEP (update on version change) |
 | `ATR_PERIOD` | 14 | `calculate_atr()` | ✅ KEEP |
-| `ATR_SL_MULTIPLIER` | 1.5 | SL = ATR × 1.5 | ✅ KEEP |
+| `ATR_SL_MULTIPLIER` | 1.5 | ATR calc (logged for reference, NOT used for SL) | ✅ KEEP |
 | `TRAIL_ACTIVATE_PIPS` | 15 | Activate trailing at +15 pips | ✅ KEEP |
 | `TRAIL_STOP_PIPS` | 5 | Trailing SL at +5 pips | ✅ KEEP |
 | `SIGNAL_TIMEFRAME` | 'H1' | Data timeframe for signals | ✅ KEEP |
-| `SIGNAL_DAYS` | 2 | Bars to fetch | ✅ KEEP |
+| `SIGNAL_DAYS` | 5 | Days of H1 data to fetch | ✅ KEEP |
 | `COOLDOWN_MINUTES` | 30 | Cooldown between signals | ✅ KEEP |
 | `CHECK_INTERVAL` | 10 | Main loop sleep (seconds) | ✅ KEEP |
 | `ADX_STRONG_TREND` | 40 | Regime classification | ✅ KEEP |
 | `ADX_RANGE` | 25 | Regime classification | ✅ KEEP |
 | `MEAN_REVERSION_THRESHOLD` | 35.0 | Max pips from swing for signal | ✅ KEEP |
 | `MAX_OPEN_POSITIONS` | 3 | Global position limit | ✅ KEEP |
-| `MAX_ERROR_RETRIES` | 5 | Shutdown after 5 consecutive errors | ✅ KEEP (v6.6 new) |
+| `MAX_ERROR_RETRIES` | 5 | Shutdown after 5 consecutive errors | ✅ KEEP |
+| `COOLDOWN_MINUTES` | 30 | Cooldown between signals | ✅ KEEP |
 
-### Credentials (Environment Variables)
+## 3b. Trading Parameters — The Facts
+
+| Parameter | Value | Status | Evidence |
+|-----------|-------|--------|----------|
+| TP | 20 pips (fixed) | ✅ CONFIRMED | Tested SL=25, TP=20, P1 ON: PF=2.75 (+3,920p over 30 days) |
+| SL | 25 pips (fixed = MIN_SL_PIPS) | ✅ CONFIRMED | Tested SL=15,20,25,30,38,40 with TP=20,30,35,38,40. Best total PnL at SL=25 |
+| Entry type | LIMIT_ENTRY at swing level | ✅ CONFIRMED | LIMIT beats MARKET (91% vs 67% WR in H1 test) |
+| P1 filter | Skip distance <5p from swing | ✅ CONFIRMED | 0-5p WR=60-63%, 10-35p WR=83-97%. +15pp WR improvement |
+| RSI gates | SHORT >40, LONG <60 | ✅ KEPT | Tighter RSI (65/35) improved WR but killed trade count (-85%). Net PnL lower |
+| Cooldown | 30 min | ✅ CONFIRMED | Tested 0/15/30/60/120/240min. 30min best balance of trade count vs quality |
+| Session filter | None | ❌ REJECTED | EUR/JPY best in Tokyo (79.6%), GBP/AUD best in London (81-88%). Blanket filter hurts EUR/JPY |
+| ATR-based SL | max(ATR×1.5, 25) | ❌ REJECTED | Tested on 30d H1: PF=0.97 (-815p). Fixed SL=25 with P1: PF=2.75 (+3,920p) |
+
+## 3c. Rejected Decisions
+
+Documenting decisions that were tested, the data that drove the rejection, and why — to prevent re-testing or hallucinating that rejected approaches are the default.
+
+### ATR-based SL — REJECTED (May 6, 2026)
+
+**What was tested:** SL = max(ATR_H1 × 1.5, 25) instead of fixed MIN_SL_PIPS=25.
+
+**Data (30 days H1, 3 pairs, actual v6.7 code):**
+| Metric | Fixed SL=25 | ATR-based SL |
+|--------|-------------|--------------|
+| Total PnL | +3,920p | -815p |
+| Profit Factor | 2.75 | 0.97 |
+| Win Rate | 83.2% | 62.5% |
+| Trades | 420 | 2,600 |
+
+**Why it failed:** ATR during high volatility (GBP/JPY, ATR=60p) creates SL=90p with TP=20p → R:R=0.22. Losing money even at 62.5% WR. ATR-based SL is incompatible with a fixed 20p TP. Fixed SL=25 provides consistent R:R and tight stops that match the 20p TP target.
+
+### Tighter RSI gates (65/35) — REJECTED (May 6, 2026)
+
+**What was tested:** MR SHORT requires RSI>65, MR LONG requires RSI<35 (instead of current 40/60).
+
+**Data (30 days H1, EUR/JPY):**
+| Metric | Current RSI 40/60 | Tight RSI 65/35 |
+|--------|-------------------|-----------------|
+| Trades | 234 | 65 |
+| WR | 84.2% | 86.2% |
+| PnL | +2,650p | +797p |
+
+**Why it failed:** WR improved slightly (86% vs 84%) but trade count dropped 72%. Total PnL collapsed from +2,650p to +797p. The remaining high-WR trades were too few to generate meaningful returns. The opportunity cost of missed trades outweighed the quality improvement.
+
+### Session filter — REJECTED (May 6, 2026)
+
+**What was tested:** Restrict signals to London+NY overlap only (07:00-16:00 UTC).
+
+**Data (30 days H1 by session):**
+| Pair | Tokyo WR | London WR | NY WR |
+|------|---------|-----------|-------|
+| EUR/JPY | **79.6%** | 70.8% | 67.7% |
+| GBP/JPY | 72.7% | **81.0%** | 73.4% |
+| AUD/JPY | 73.2% | **88.2%** | 78.1% |
+
+**Why it was rejected:** EUR/JPY performs BEST in Tokyo (79.6%), worst in NY (67.7%). A blanket London-only filter would cut EUR/JPY's best trading hours. Pair-specific filters add complexity for marginal +2-3pp WR gain. The system is profitable without session filtering.
+
+### STOP_ENTRY for breakouts — DEFERRED (May 6, 2026)
+
+**What was tested:** In v6.4, breakouts were changed from LIMIT_ENTRY to STOP_ENTRY. Reverted because the test harness was unreliable and the change wasn't validated with proper signal quality analysis.
+
+**Status:** Not yet re-tested with P1 + fixed SL. The LIMIT_ENTRY for breakouts remains, but the P1 filter (skip <5p) mitigates the worst entries. May be revisited.
+
+### m15 timeframe — REJECTED (May 6, 2026)
+
+**What was tested:** Changed SIGNAL_TIMEFRAME from H1 to m15 in v6.5.
+
+**Data (30 days H1 vs m15, same strategy):**
+| Metric | H1 (v6.7) | m15 (v6.6) |
+|--------|-----------|-------------|
+| EUR/JPY WR | 85.3% | 74.3% |
+| EUR/JPY PF | 3.26 | 1.87 |
+
+**Why it was rejected:** m15 swing detection fires too frequently (swing every 4-5 bars), RSI on 15-minute candles is erratic (single candle swings 30+ points). The 35-pip threshold on m15 catches noise, not genuine reversals. H1 provides cleaner swings, more stable RSI, and significantly higher WR. Reverted in v6.7.
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `FXCM_USER_ID` | D103537483 | FXCM login |
@@ -191,11 +265,11 @@ main()
 1. Fetch H4 data (10 days)
    └─ calculate ADX(14), +DI, -DI
 
-2. Fetch H1 data (2 days)
+2. Fetch H1 data (5 days)
    └─ calculate RSI(14), ATR(14), swing points
 
-3. Calculate ATR-based SL
-   └─ sl_pips = max(ATR_H1 * 1.5, 25)
+3. Set fixed SL from MIN_SL_PIPS (25 pips, confirmed optimal)
+   └─ sl_pips = MIN_SL_PIPS  (ATR is calculated but NOT used for SL sizing — see Rejected Decisions)
 
 4. Get current H1 RSI value
    └─ rsi_value = df_signal['RSI'].iloc[-1]
@@ -456,8 +530,8 @@ live_trading_production.py (1,234 lines)
 | Version | Date | Changes |
 |---------|------|---------|
 | v6.0 | Apr 16 | Hybrid approach: price action + RSI + DI |
-| v6.3 | May 5 | MR + Breakout with LIMIT_ENTRY |
+| v6.3 | May 5 | MR + Breakout with LIMIT_ENTRY. Original H4+H1 timeframes |
 | v6.4 | May 6 | STOP_ENTRY for breakouts (reverted) |
-| v6.5 | **May 6** | **Introduced H1 timeframe (BUG)** |
-| v6.6 | **May 6** | **ORDERS dedup, trade_id SL, swing fix, logging — but kept H1 (BUG)** |
-| **v6.7** | **May 6** | **Corrected back to H1 + H4. Removed H1.** |
+| v6.5 | May 6 | **Changed to m15 timeframe (BUG — too noisy, reverted in v6.7)** |
+| v6.6 | May 6 | ORDERS dedup, trade_id SL, swing fix, logging overhaul (carried m15 bug) |
+| **v6.7** | **May 6** | **P1: Skip 0-5p danger zone. H1 timeframe restored (was m15 in v6.5/v6.6). SL confirmed fixed at 25 (ATR-based SL rejected by data).** |

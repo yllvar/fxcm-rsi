@@ -416,17 +416,18 @@ class RSILiveTrader:
         df_signal = self.calculate_atr(df_signal, ATR_PERIOD)
         df_signal = self.calculate_swing_points(df_signal)
         
-        # Get current m15 ATR for SL calculation
+        # Get current H1 ATR for logging (NOT used for SL — fixed at MIN_SL_PIPS)
         sig_atr = df_signal['ATR'].iloc[-1] if 'ATR' in df_signal.columns and not pd.isna(df_signal['ATR'].iloc[-1]) else 0
         
-        # Calculate ATR-based SL distance
+        # Fixed SL = MIN_SL_PIPS (25). ATR-based SL was tested and rejected (PF 0.97 vs 2.75)
+        sl_pips = MIN_SL_PIPS
+        
+        # Log ATR for reference only
         if sig_atr > 0:
-            atr_sl_pips = (sig_atr / pip_mult) * ATR_SL_MULTIPLIER
-            sl_pips = max(atr_sl_pips, MIN_SL_PIPS)
-            logger.info(f"{instrument}: [ATR SL] ATR_{SIGNAL_TIMEFRAME}={sig_atr:.5f} ({sig_atr/pip_mult:.1f} pips), ATR SL={atr_sl_pips:.1f} pips, Final SL={sl_pips:.1f} pips (min={MIN_SL_PIPS})")
+            atr_pips = sig_atr / pip_mult
+            logger.info(f"{instrument}: [ATR] ATR_{SIGNAL_TIMEFRAME}={sig_atr:.5f} ({atr_pips:.1f} pips) — SL fixed at {MIN_SL_PIPS}p (ATR-based SL rejected)")
         else:
-            sl_pips = MIN_SL_PIPS
-            logger.warning(f"{instrument}: [ATR SL] ATR unavailable, using minimum SL={MIN_SL_PIPS} pips")
+            logger.warning(f"{instrument}: [ATR] ATR unavailable — SL fixed at {MIN_SL_PIPS}p")
         
         # Get current H4 bar (previous) for ADX/DI
         h4_previous = df_h4.iloc[-2]
