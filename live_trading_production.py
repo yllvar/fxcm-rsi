@@ -59,7 +59,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor)
-VERSION = "6.7"  # P1: Skip 0-5p signal danger zone (84-86% WR)
+VERSION = "6.7"  # Signal reversed — enter opposite of detected signal
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -598,6 +598,18 @@ class RSILiveTrader:
         
         if signal:
             logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f} dist={best_dist:.1f}p rsi={rsi_value:.1f}")
+            # Signal reversal: detected direction is inverted
+            reversed_sig = 'LONG' if signal == 'SHORT' else 'SHORT'
+            # Map level_type to reversed direction
+            reverse_map = {
+                'SWING_HIGH_REJECTION': 'SWING_LOW_BOUNCE',
+                'SWING_LOW_BREAK': 'SWING_HIGH_BREAK',
+                'SWING_LOW_BOUNCE': 'SWING_HIGH_REJECTION',
+                'SWING_HIGH_BREAK': 'SWING_LOW_BREAK',
+            }
+            logger.info(f"{instrument}: [REVERSED] {signal} → {reversed_sig} ({level_type} → {reverse_map.get(level_type, level_type)})")
+            signal = reversed_sig
+            level_type = reverse_map.get(level_type, level_type)
         
         return signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips
     
