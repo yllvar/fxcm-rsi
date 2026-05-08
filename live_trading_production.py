@@ -553,7 +553,7 @@ class RSILiveTrader:
         # MR SHORT at nearest swing_high (skip if in uptrend)
         if nearest_high is not None and not recent_uptrend:
             dist_to_high = abs(current_price - nearest_high) / pip_mult
-            if dist_to_high <= MEAN_REVERSION_THRESHOLD:
+            if dist_to_high <= MEAN_REVERSION_THRESHOLD and rsi_value > 40:
                 signal = 'SHORT'
                 entry_level = nearest_high
                 level_type = 'SWING_HIGH_REJECTION'
@@ -563,7 +563,7 @@ class RSILiveTrader:
         if nearest_low is not None and not recent_uptrend:
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
-                if dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
+                if dist_to_low_break <= MEAN_REVERSION_THRESHOLD and rsi_value < 60:
                     is_better = signal is None or dist_to_low_break < best_dist
                     if is_better:
                         signal = 'SHORT'
@@ -574,7 +574,7 @@ class RSILiveTrader:
         # MR LONG at nearest swing_low (skip if in downtrend)
         if nearest_low is not None and not recent_downtrend:
             dist_to_low = abs(current_price - nearest_low) / pip_mult
-            if dist_to_low <= MEAN_REVERSION_THRESHOLD:
+            if dist_to_low <= MEAN_REVERSION_THRESHOLD and rsi_value < 60:
                 is_better = signal is None or dist_to_low < best_dist
                 if is_better:
                     signal = 'LONG'
@@ -586,7 +586,7 @@ class RSILiveTrader:
         if nearest_high is not None and not recent_downtrend:
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
-                if dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
+                if dist_to_high_break <= MEAN_REVERSION_THRESHOLD and rsi_value > 40:
                     is_better = signal is None or dist_to_high_break < best_dist
                     if is_better:
                         signal = 'LONG'
