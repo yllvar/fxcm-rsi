@@ -59,7 +59,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor)
-VERSION = "6.7"  # Signal reversed — enter opposite of detected signal
+VERSION = "6.7"  # Signal reversed - enter opposite of detected signal
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -416,7 +416,7 @@ class RSILiveTrader:
         df_signal = self.calculate_atr(df_signal, ATR_PERIOD)
         df_signal = self.calculate_swing_points(df_signal)
         
-        # Get current H1 ATR for logging (NOT used for SL — fixed at MIN_SL_PIPS)
+        # Get current H1 ATR for logging (NOT used for SL - fixed at MIN_SL_PIPS)
         sig_atr = df_signal['ATR'].iloc[-1] if 'ATR' in df_signal.columns and not pd.isna(df_signal['ATR'].iloc[-1]) else 0
         
         # Fixed SL = MIN_SL_PIPS (25). ATR-based SL was tested and rejected (PF 0.97 vs 2.75)
@@ -425,9 +425,9 @@ class RSILiveTrader:
         # Log ATR for reference only
         if sig_atr > 0:
             atr_pips = sig_atr / pip_mult
-            logger.info(f"{instrument}: [ATR] ATR_{SIGNAL_TIMEFRAME}={sig_atr:.5f} ({atr_pips:.1f} pips) — SL fixed at {MIN_SL_PIPS}p (ATR-based SL rejected)")
+            logger.info(f"{instrument}: [ATR] ATR_{SIGNAL_TIMEFRAME}={sig_atr:.5f} ({atr_pips:.1f} pips) - SL fixed at {MIN_SL_PIPS}p (ATR-based SL rejected)")
         else:
-            logger.warning(f"{instrument}: [ATR] ATR unavailable — SL fixed at {MIN_SL_PIPS}p")
+            logger.warning(f"{instrument}: [ATR] ATR unavailable - SL fixed at {MIN_SL_PIPS}p")
         
         # Get current H4 bar (previous) for ADX/DI
         h4_previous = df_h4.iloc[-2]
@@ -470,16 +470,16 @@ class RSILiveTrader:
         nearest_high_pre, _ = self.get_nearest_swing(df_signal, 'high', current_price)
         nearest_low_pre, _ = self.get_nearest_swing(df_signal, 'low', current_price)
         
-        # P1: Skip 0-5 pip danger zone — signals too close to swing level have lowest WR
+        # P1: Skip 0-5 pip danger zone - signals too close to swing level have lowest WR
         if nearest_high_pre is not None:
             dist_to_high_pips = abs(current_price - nearest_high_pre) / pip_mult
             if dist_to_high_pips < 5:
-                logger.info(f"{instrument}: P1 filtered — distance {dist_to_high_pips:.1f}p < 5p from high")
+                logger.info(f"{instrument}: P1 filtered - distance {dist_to_high_pips:.1f}p < 5p from high")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         if nearest_low_pre is not None:
             dist_to_low_pips = abs(current_price - nearest_low_pre) / pip_mult
             if dist_to_low_pips < 5:
-                logger.info(f"{instrument}: P1 filtered — distance {dist_to_low_pips:.1f}p < 5p from low")
+                logger.info(f"{instrument}: P1 filtered - distance {dist_to_low_pips:.1f}p < 5p from low")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
         # Check spread
@@ -1155,7 +1155,7 @@ class RSILiveTrader:
             logger.error("Failed to connect, exiting")
             return
         
-        # Cleanup orphaned pending orders — skip if API doesn't support it
+        # Cleanup orphaned pending orders - skip if API doesn't support it
         # ORDERS dedup in get_open_positions() prevents new duplicates
         
         # ==========================================
