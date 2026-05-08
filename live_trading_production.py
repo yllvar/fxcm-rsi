@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v6.6 (For Railway)
-Mean reversion + breakout signals on 15m data with LIMIT entries.
-H4 trend filter, 20 pip TP, ATR-based SL, 30-min cooldown, 30-min cooldown.
+LIVE TRADING - Hybrid Approach v6.7 (For Railway)
+Mean reversion + breakout signals on H1 data with MARKET entries.
+H1 trend filter, 20 pip TP, fixed 25 pip SL, 30-min cooldown.
 Trading pairs: EUR/JPY, GBP/JPY, AUD/JPY.
 """
 
@@ -25,8 +25,6 @@ import numpy as np
 
 os.makedirs('logs', exist_ok=True)
 os.makedirs('results', exist_ok=True)
-
-import sys
 
 # Separate log levels: console=INFO (Railway), file=INFO (detailed)
 logger_file = logging.FileHandler('logs/live_trading.log')
@@ -59,7 +57,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor)
-VERSION = "6.7"  # Reverted signal direction (was reversed, now back to original detected direction)
+VERSION = "6.7"  # MARKET entry at bar close, RSI gates restored, fixed SL=25
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -104,11 +102,6 @@ class RSILiveTrader:
         self.total_trades = 0
         self.trade_history = []
         
-        # PULLBACK TRACKING (v3.6)
-        # Track when price first touches a level, requires pullback before entry
-        # Structure: {pair: {'level': float, 'price_at_touch': float, 'touched_at': datetime, 'direction': 'LONG/SHORT'}}
-        self.pullback_tracking = {}
-        
         # TRAILING STOP TRACKING (v5.3)
         # Track trailing stop activation and SL level for each instrument
         self.trailing_activated = {}  # {instrument: True/False}
@@ -118,6 +111,7 @@ class RSILiveTrader:
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
         self._close_counter = 0  # For batching trade history file writes
         self._processed_bar = set()  # Track processed H1 bars → one signal per bar
+        self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -408,7 +402,7 @@ class RSILiveTrader:
         
         df_h4 = self.calculate_adx(df_h4, 14)
         
-        # Get m15 data for RSI confirmation, ATR, and swing detection
+        # Get H1 data for RSI confirmation, ATR, and swing detection
         df_signal = self.get_historical_data(instrument, SIGNAL_TIMEFRAME, days=SIGNAL_DAYS)
         if df_signal is None or len(df_signal) < 30:
             return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
@@ -475,12 +469,12 @@ class RSILiveTrader:
         if nearest_high_pre is not None:
             dist_to_high_pips = abs(current_price - nearest_high_pre) / pip_mult
             if dist_to_high_pips < 2:
-                logger.info(f"{instrument}: P1 filtered - distance {dist_to_high_pips:.1f}p < 5p from high")
+                logger.info(f"{instrument}: P1 filtered - distance {dist_to_high_pips:.1f}p < 2p from high")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         if nearest_low_pre is not None:
             dist_to_low_pips = abs(current_price - nearest_low_pre) / pip_mult
             if dist_to_low_pips < 2:
-                logger.info(f"{instrument}: P1 filtered - distance {dist_to_low_pips:.1f}p < 5p from low")
+                logger.info(f"{instrument}: P1 filtered - distance {dist_to_low_pips:.1f}p < 2p from low")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
         # Check spread
@@ -521,9 +515,9 @@ class RSILiveTrader:
         entry_level = None
         level_type = None
         
-        # MR-ONLY SIGNAL LOGIC: Check nearest swing levels, enter if within 35 pips
-        # No DI filter, no breakout, no counter-trend. Just mean-reversion.
-        # Use get_nearest_swing for closer levels than get_recent_swing
+        # Check all 4 signal paths: MR SHORT, BO SHORT, MR LONG, BO LONG
+        # Priority order below. First valid signal wins.
+        # Uses get_nearest_swing for levels closer than get_recent_swing
         
         nearest_high, _ = self.get_nearest_swing(df_signal, 'high', current_price)
         nearest_low, _ = self.get_nearest_swing(df_signal, 'low', current_price)
@@ -649,7 +643,7 @@ class RSILiveTrader:
             if sl_pips is None:
                 sl_pips = MIN_SL_PIPS
             
-            logger.info(f"  SL calculation: {sl_pips:.1f} pips (ATR-based, min={MIN_SL_PIPS})")
+            logger.info(f"  SL calculation: {sl_pips:.1f} pips (fixed)")
             
             # Option B: MARKET entry at current price after H1 bar close
             if direction == 'LONG':
@@ -668,7 +662,7 @@ class RSILiveTrader:
             logger.info(f"{'='*60}")
             logger.info(f"  Entry: {entry_price:.5f}")
             logger.info(f"  TP: {tp_price:.5f} ({TP_PIPS} pips)")
-            logger.info(f"  SL: {sl_price:.5f} ({sl_pips:.1f} pips - ATR-based)")
+            logger.info(f"  SL: {sl_price:.5f} ({sl_pips:.1f} pips - fixed)")
             logger.info(f"  Amount: {amount} units")
             
             request = self.fx.create_order_request(
@@ -723,6 +717,7 @@ class RSILiveTrader:
     def check_signals(self):
         """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY with SESSION FILTER"""
         results = []
+        self._signal_fired_this_cycle = False  # Reset correlation filter for this cycle
         
         # Check global position limit
         all_positions = self.get_open_positions()
@@ -741,6 +736,12 @@ class RSILiveTrader:
             if offer:
                 spread = (offer.ask - offer.bid) * 10000 if 'JPY' not in instrument else (offer.ask - offer.bid) * 100
                 logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
+            
+            # Check if a trade already executed this cycle (correlation filter for JPY pairs)
+            if self._signal_fired_this_cycle:
+                logger.info(f"{instrument}: Correlation filter active - skipping, another pair traded this cycle")
+                results.append({'instrument': instrument, 'status': 'correlation_filter'})
+                continue
             
             positions = self.get_open_positions(instrument)
             if len(positions) > 0:
@@ -775,7 +776,12 @@ class RSILiveTrader:
                 results.append({'instrument': instrument, 'status': 'cooldown'})
                 continue
             
-            # Option B: process signal once per H1 bar close only
+            # Option B: process signal once per H1 bar — fire near bar close (minute >= 50)
+            now_minute = datetime.now().minute
+            if now_minute < 50:
+                logger.info(f"{instrument}: Bar not closed yet (minute={now_minute}), waiting for H1 close")
+                results.append({'instrument': instrument, 'status': 'waiting_bar_close', 'minute': now_minute})
+                continue
             bar_key = f"{instrument}_{datetime.now().strftime('%Y-%m-%d %H:00')}"
             if bar_key in self._processed_bar:
                 logger.info(f"{instrument}: Bar already processed, skipping")
@@ -790,6 +796,7 @@ class RSILiveTrader:
             order_id = self.place_order(instrument, signal, sl_pips=sl_pips, level_type=level_type)
             
             if order_id:
+                self._signal_fired_this_cycle = True  # Block other JPY pairs this cycle
                 self.last_signal_time[instrument] = datetime.now()
                 self.position_sl_pips[instrument] = sl_pips
                 self.total_signals += 1
