@@ -620,51 +620,6 @@ class RSILiveTrader:
                         'status': 'OPEN'
                     })
             
-            # Also check ORDERS table for pending LIMIT/STOP entries
-            try:
-                orders_table = self.fx.get_table(ForexConnect.ORDERS)
-                if orders_table.size == 0:
-                    return positions
-                
-                # Build offer_id → instrument mapping from OFFERS
-                offers_table = self.fx.get_table(ForexConnect.OFFERS)
-                offer_map = {}
-                for k in range(offers_table.size):
-                    off = offers_table.get_row(k)
-                    offer_map[off.offer_id] = off.instrument
-                
-                # Get column indices for ORDERS
-                cols = orders_table.get_row(0).columns
-                col_names = [cols.get(i).id for i in range(cols.size)]
-                offer_idx = col_names.index('offer_id')
-                buy_sell_idx = col_names.index('buy_sell')
-                amount_idx = col_names.index('amount')
-                rate_idx = col_names.index('rate')
-                trade_id_idx = col_names.index('trade_id')
-                
-                for i in range(orders_table.size):
-                    order = orders_table.get_row(i)
-                    # Skip SL/TP attachments linked to existing trades (not independent entries)
-                    linked_trade_id = str(order.get_cell(trade_id_idx))
-                    if linked_trade_id and linked_trade_id != '0':
-                        continue
-                    offer_id = str(order.get_cell(offer_idx))
-                    instr = offer_map.get(offer_id)
-                    if instr is None:
-                        continue
-                    if instrument is not None and instr != instrument:
-                        continue
-                    positions.append({
-                        'trade_id': order.get_cell(0),
-                        'instrument': instr,
-                        'amount': order.get_cell(amount_idx),
-                        'open_rate': order.get_cell(rate_idx),
-                        'direction': 'LONG' if order.get_cell(buy_sell_idx) == 'B' else 'SHORT',
-                        'status': 'PENDING'
-                    })
-            except Exception as e:
-                logger.debug(f"ORDERS check skipped: {e}")
-            
             return positions
         except Exception as e:
             logger.error(f"Error getting positions: {e}")
