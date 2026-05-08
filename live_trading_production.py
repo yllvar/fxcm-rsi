@@ -681,7 +681,6 @@ class RSILiveTrader:
                 RATE=entry_price,
                 RATE_STOP=sl_price,
                 RATE_LIMIT=tp_price,
-                TIME_IN_FORCE=fxcorepy.Constants.TIF.GTC,
             )
             
             response = self.fx.send_request(request)
