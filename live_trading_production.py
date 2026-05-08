@@ -651,9 +651,14 @@ class RSILiveTrader:
                 buy_sell_idx = col_names.index('buy_sell')
                 amount_idx = col_names.index('amount')
                 rate_idx = col_names.index('rate')
+                trade_id_idx = col_names.index('trade_id')
                 
                 for i in range(orders_table.size):
                     order = orders_table.get_row(i)
+                    # Skip SL/TP attachments linked to existing trades (not independent entries)
+                    linked_trade_id = str(order.get_cell(trade_id_idx))
+                    if linked_trade_id and linked_trade_id != '0':
+                        continue
                     offer_id = str(order.get_cell(offer_idx))
                     instr = offer_map.get(offer_id)
                     if instr is None:
