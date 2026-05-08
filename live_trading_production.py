@@ -117,6 +117,7 @@ class RSILiveTrader:
         # v5.4: ATR-based SL tracking per position
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
         self._close_counter = 0  # For batching trade history file writes
+        self._processed_bar = set()  # Track processed H1 bars → one signal per bar
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -158,7 +159,7 @@ class RSILiveTrader:
         logger.info(f"  - Trailing: activate +{TRAIL_ACTIVATE_PIPS}, stop +{TRAIL_STOP_PIPS}")
         logger.info(f"  - DI Validation: NaN/None checks implemented")
         logger.info(f"  - RSI NaN handling: additional safeguards added")
-        logger.info(f"  - Order type: LIMIT at swing level (entry at swing_high/low)")
+        logger.info(f"  - Order type: MARKET at bar close (no waiting for retest)")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
         logger.info(f"VERSION: v{VERSION} - MR + Breakout")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
@@ -695,20 +696,20 @@ class RSILiveTrader:
             
             logger.info(f"  SL calculation: {sl_pips:.1f} pips (ATR-based, min={MIN_SL_PIPS})")
             
-            # v5.8: Use LIMIT order at swing level, not MARKET at current price
+            # Option B: MARKET entry at current price after H1 bar close
             if direction == 'LONG':
-                entry_price = entry_level  # Enter at swing_high, not current price
+                entry_price = offer.ask  # Market buy at ask
                 sl_price = entry_price - (sl_pips * pip_mult)
                 tp_price = entry_price + (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.BUY
             else:
-                entry_price = entry_level  # Enter at swing_low, not current price
+                entry_price = offer.bid  # Market sell at bid
                 sl_price = entry_price + (sl_pips * pip_mult)
                 tp_price = entry_price - (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.SELL
             
             logger.info(f"\n{'='*60}")
-            logger.info(f"PLACING ORDER: {instrument} {direction}")
+            logger.info(f"MARKET ORDER: {instrument} {direction}")
             logger.info(f"{'='*60}")
             logger.info(f"  Entry: {entry_price:.5f}")
             logger.info(f"  TP: {tp_price:.5f} ({TP_PIPS} pips)")
@@ -717,7 +718,7 @@ class RSILiveTrader:
             
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,
-                order_type=fxcorepy.Constants.Orders.LIMIT_ENTRY,
+                order_type=fxcorepy.Constants.Orders.MARKET_OPEN,
                 OFFER_ID=offer.offer_id,
                 ACCOUNT_ID=account.account_id,
                 BUY_SELL=buy_sell,
@@ -819,6 +820,14 @@ class RSILiveTrader:
                 logger.info(f"{instrument}: Cooldown active, skipping")
                 results.append({'instrument': instrument, 'status': 'cooldown'})
                 continue
+            
+            # Option B: process signal once per H1 bar close only
+            bar_key = f"{instrument}_{datetime.now().strftime('%Y-%m-%d %H:00')}"
+            if bar_key in self._processed_bar:
+                logger.info(f"{instrument}: Bar already processed, skipping")
+                results.append({'instrument': instrument, 'status': 'bar_dedup'})
+                continue
+            self._processed_bar.add(bar_key)
             
             logger.info(f"\n{'='*60}")
             logger.info(f"EXECUTING TRADE: {instrument} {signal}")
