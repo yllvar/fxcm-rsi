@@ -533,17 +533,17 @@ class RSILiveTrader:
         if nearest_low:
             logger.info(f"{instrument}: [SWING] Nearest_low={nearest_low:.5f}, dist={abs(current_price-nearest_low)/pip_mult:.1f}pips")
         
-        # Price-action trend filter (6 H4 bars)
+        # Price-action trend filter (6 H1 bars — same timeframe as entries)
         trend_bar_count = 6
-        if len(df_h4) > trend_bar_count:
-            prev_highs = df_h4.tail(trend_bar_count)['High']
-            prev_lows = df_h4.tail(trend_bar_count)['Low']
-            recent_uptrend = prev_highs.iloc[-1] > prev_highs.iloc[0]
-            recent_downtrend = prev_lows.iloc[-1] < prev_lows.iloc[0]
+        if len(df_signal) > trend_bar_count:
+            closes = df_signal.tail(trend_bar_count)['Close'].values
+            up_count = sum(1 for j in range(1, trend_bar_count) if closes[j] > closes[j-1])
+            recent_uptrend = up_count >= 4
+            recent_downtrend = up_count <= 2
             if recent_uptrend:
-                logger.info(f"{instrument}: [TREND] Uptrend ({trend_bar_count}h) - skipping SHORT")
+                logger.info(f"{instrument}: [TREND] Uptrend (6x H1) - skipping SHORT")
             if recent_downtrend:
-                logger.info(f"{instrument}: [TREND] Downtrend ({trend_bar_count}h) - skipping LONG")
+                logger.info(f"{instrument}: [TREND] Downtrend (6x H1) - skipping LONG")
         else:
             recent_uptrend = False
             recent_downtrend = False
