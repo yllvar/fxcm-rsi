@@ -474,12 +474,12 @@ class RSILiveTrader:
         # P1: Skip 0-5 pip danger zone - signals too close to swing level have lowest WR
         if nearest_high_pre is not None:
             dist_to_high_pips = abs(current_price - nearest_high_pre) / pip_mult
-            if dist_to_high_pips < 5:
+            if dist_to_high_pips < 2:
                 logger.info(f"{instrument}: P1 filtered - distance {dist_to_high_pips:.1f}p < 5p from high")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         if nearest_low_pre is not None:
             dist_to_low_pips = abs(current_price - nearest_low_pre) / pip_mult
-            if dist_to_low_pips < 5:
+            if dist_to_low_pips < 2:
                 logger.info(f"{instrument}: P1 filtered - distance {dist_to_low_pips:.1f}p < 5p from low")
                 return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS
         
@@ -625,7 +625,7 @@ class RSILiveTrader:
             logger.error(f"Error getting positions: {e}")
             return []
     
-    def place_order(self, instrument, direction, entry_level, sl_pips=None, level_type=None):
+    def place_order(self, instrument, direction, sl_pips=None, level_type=None):
         """Place LIMIT order at swing level with TP/SL (v5.8: LIMIT at swing)"""
         try:
             offer = self.get_offer(instrument)
@@ -788,7 +788,7 @@ class RSILiveTrader:
             logger.info(f"EXECUTING TRADE: {instrument} {signal}")
             logger.info(f"{'='*60}")
             
-            order_id = self.place_order(instrument, signal, entry_level, sl_pips=sl_pips, level_type=level_type)
+            order_id = self.place_order(instrument, signal, sl_pips=sl_pips, level_type=level_type)
             
             if order_id:
                 self.last_signal_time[instrument] = datetime.now()
@@ -1188,6 +1188,20 @@ class RSILiveTrader:
         except Exception as e:
             logger.warning(f"Startup position count skipped: {e}")
         
+        # Pre-populate SL for any existing open positions (survive restarts)
+        try:
+            trades_table = self.fx.get_table(ForexConnect.TRADES)
+            loaded = 0
+            for i in range(trades_table.size):
+                trade = trades_table.get_row(i)
+                if trade.instrument in PAIRS:
+                    self.position_sl_pips[str(trade.trade_id)] = MIN_SL_PIPS
+                    loaded += 1
+            if loaded > 0:
+                logger.info(f"Loaded SL for {loaded} existing positions")
+        except Exception as e:
+            logger.debug(f"SL pre-populate skipped: {e}")
+        
         logger.info("Starting main trading loop")
         
         try:
@@ -1207,6 +1221,7 @@ class RSILiveTrader:
                     # Periodic report every hour
                     if (datetime.now() - self.last_report_time).total_seconds() >= 3600:
                         self._periodic_report()
+                        self._processed_bar.clear()
                         self.last_report_time = datetime.now()
                     
                     # Wait for next check
