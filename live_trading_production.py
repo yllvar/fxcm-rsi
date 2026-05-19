@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v6.7 (For Railway)
-Mean reversion + breakout signals on H1 data with MARKET entries.
+LIVE TRADING - Hybrid Approach v6.9 (For Railway)
+Mean reversion + breakout signals on H1 data.
+BO: LIMIT entries at swing level. MR: MARKET entries.
+v6.9: Orphan LIMIT cleanup, double-order prevention.
 H1 trend filter, 20 pip TP, fixed 25 pip SL, 30-min cooldown.
 Trading pairs: EUR/JPY, GBP/JPY, AUD/JPY.
 """
@@ -18,7 +20,7 @@ from pathlib import Path
 
 os.chdir(Path(__file__).parent)
 
-from forexconnect import ForexConnect, fxcorepy, Common
+from forexconnect import ForexConnect, fxcorepy
 import pandas as pd
 import numpy as np
 
@@ -57,7 +59,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor)
-VERSION = "6.7"  # MARKET entry at bar close, RSI gates restored, fixed SL=25
+VERSION = "6.9.1"  # Fix: proper ORDERS column map + full DELETE_ORDER params
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
@@ -84,7 +86,7 @@ MAX_OPEN_POSITIONS = 3  # Global max positions limit
 
 class RSILiveTrader:
     """
-    Live RSI Multi-Timeframe Strategy
+    Hybrid MR + BO strategy on H1 data
     """
     
     def __init__(self):
@@ -109,9 +111,9 @@ class RSILiveTrader:
         
         # v5.4: ATR-based SL tracking per position
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
-        self._close_counter = 0  # For batching trade history file writes
         self._processed_bar = set()  # Track processed H1 bars → one signal per bar
         self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
+        self.pending_limits = {}  # {instrument: (order_id, bar_key)}
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -153,7 +155,7 @@ class RSILiveTrader:
         logger.info(f"  - Trailing: activate +{TRAIL_ACTIVATE_PIPS}, stop +{TRAIL_STOP_PIPS}")
         logger.info(f"  - DI Validation: NaN/None checks implemented")
         logger.info(f"  - RSI NaN handling: additional safeguards added")
-        logger.info(f"  - Order type: MARKET at bar close (no waiting for retest)")
+        logger.info(f"  - Order type: BO=LIMIT, MR=MARKET")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
         logger.info(f"VERSION: v{VERSION} - MR + Breakout")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
@@ -376,20 +378,19 @@ class RSILiveTrader:
     
     def get_adaptive_signal(self, instrument, offer=None):
         """
-        Get signal based on HYBRID APPROACH (v5.4)
+        Get signal based on HYBRID APPROACH (v6.7)
         
-        Based on backtest results (90 days):
-        - Hybrid approach: 162 trades, 76.5% WR, +1720 pips
-        - Current approach (RSI 30/70): 0 trades (RSI 30/70 too rare)
+        4 signal paths, checked in priority order:
+        1. MR SHORT at swing_high — RSI > 65
+        2. BO SHORT below swing_low — RSI < 60
+        3. MR LONG at swing_low — RSI < 35
+        4. BO LONG above swing_high — RSI > 40
         
-        HYBRID APPROACH:
-        - Trigger: Price breaks swing high/low
-        - Confirmation: RSI > 40 (LONG) or RSI < 60 (SHORT)
-        - Trend filter: DI+ > DI- (LONG) or DI- > DI+ (SHORT)
+        Trend filter: 6 H1 bars, close-vs-first (≥4 above = uptrend, ≤2 above = downtrend)
+        Entry: MARKET at bid (SHORT) or ask (LONG)
+        TP: 20 pips, SL: 25 pips fixed
         
-        v5.4: Returns ATR value for dynamic SL calculation
-        
-        Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, atr_value)
+        Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips)
         """
         logger.debug(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
         
@@ -498,7 +499,7 @@ class RSILiveTrader:
         
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
-            return None, rsi_value, 'NO_SWING', adx_value, None, None
+            return None, rsi_value, 'NO_SWING', adx_value, None, None, sl_pips
         
         logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({swing_source})")
         logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f}")
@@ -528,12 +529,14 @@ class RSILiveTrader:
             logger.info(f"{instrument}: [SWING] Nearest_low={nearest_low:.5f}, dist={abs(current_price-nearest_low)/pip_mult:.1f}pips")
         
         # Price-action trend filter (6 H1 bars — same timeframe as entries)
+        # Compare each bar's close to the first bar (catches trends that sequential counting misses)
         trend_bar_count = 6
         if len(df_signal) > trend_bar_count:
             closes = df_signal.tail(trend_bar_count)['Close'].values
-            up_count = sum(1 for j in range(1, trend_bar_count) if closes[j] > closes[j-1])
-            recent_uptrend = up_count >= 4
-            recent_downtrend = up_count <= 2
+            first_close = closes[0]
+            above_first = sum(1 for c in closes[1:] if c > first_close)
+            recent_uptrend = above_first >= 4
+            recent_downtrend = above_first <= 2
             if recent_uptrend:
                 logger.info(f"{instrument}: [TREND] Uptrend (6x H1) - skipping SHORT")
             if recent_downtrend:
@@ -547,49 +550,61 @@ class RSILiveTrader:
         # MR SHORT at nearest swing_high (skip if in uptrend)
         if nearest_high is not None and not recent_uptrend:
             dist_to_high = abs(current_price - nearest_high) / pip_mult
-            if dist_to_high <= MEAN_REVERSION_THRESHOLD and rsi_value > 40:
-                signal = 'SHORT'
-                entry_level = nearest_high
-                level_type = 'SWING_HIGH_REJECTION'
-                best_dist = dist_to_high
+            if dist_to_high <= MEAN_REVERSION_THRESHOLD:
+                if rsi_value > 65:
+                    signal = 'SHORT'
+                    entry_level = nearest_high
+                    level_type = 'SWING_HIGH_REJECTION'
+                    best_dist = dist_to_high
+                else:
+                    logger.info(f"{instrument}: [RSI GATE] MR SHORT blocked - RSI {rsi_value:.1f} <= 65")
         
         # Breakout SHORT below swing_low (momentum following in downtrend)
         if nearest_low is not None and not recent_uptrend:
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
-                if dist_to_low_break <= MEAN_REVERSION_THRESHOLD and rsi_value < 60:
-                    is_better = signal is None or dist_to_low_break < best_dist
-                    if is_better:
-                        signal = 'SHORT'
-                        entry_level = nearest_low
-                        level_type = 'SWING_LOW_BREAK'
-                        best_dist = dist_to_low_break
+                if dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
+                    if rsi_value < 60:
+                        is_better = signal is None or dist_to_low_break < best_dist
+                        if is_better:
+                            signal = 'SHORT'
+                            entry_level = nearest_low
+                            level_type = 'SWING_LOW_BREAK'
+                            best_dist = dist_to_low_break
+                    else:
+                        logger.info(f"{instrument}: [RSI GATE] BO SHORT blocked - RSI {rsi_value:.1f} >= 60")
         
         # MR LONG at nearest swing_low (skip if in downtrend)
         if nearest_low is not None and not recent_downtrend:
             dist_to_low = abs(current_price - nearest_low) / pip_mult
-            if dist_to_low <= MEAN_REVERSION_THRESHOLD and rsi_value < 60:
-                is_better = signal is None or dist_to_low < best_dist
-                if is_better:
-                    signal = 'LONG'
-                    entry_level = nearest_low
-                    level_type = 'SWING_LOW_BOUNCE'
-                    best_dist = dist_to_low
+            if dist_to_low <= MEAN_REVERSION_THRESHOLD:
+                if rsi_value < 35:
+                    is_better = signal is None or dist_to_low < best_dist
+                    if is_better:
+                        signal = 'LONG'
+                        entry_level = nearest_low
+                        level_type = 'SWING_LOW_BOUNCE'
+                        best_dist = dist_to_low
+                else:
+                    logger.info(f"{instrument}: [RSI GATE] MR LONG blocked - RSI {rsi_value:.1f} >= 35")
         
         # Breakout LONG above swing_high (momentum following in uptrend)
         if nearest_high is not None and not recent_downtrend:
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
-                if dist_to_high_break <= MEAN_REVERSION_THRESHOLD and rsi_value > 40:
-                    is_better = signal is None or dist_to_high_break < best_dist
-                    if is_better:
-                        signal = 'LONG'
-                        entry_level = nearest_high
-                        level_type = 'SWING_HIGH_BREAK'
-                        best_dist = dist_to_high_break
+                if dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
+                    if rsi_value > 40:
+                        is_better = signal is None or dist_to_high_break < best_dist
+                        if is_better:
+                            signal = 'LONG'
+                            entry_level = nearest_high
+                            level_type = 'SWING_HIGH_BREAK'
+                            best_dist = dist_to_high_break
+                    else:
+                        logger.info(f"{instrument}: [RSI GATE] BO LONG blocked - RSI {rsi_value:.1f} <= 40")
         
         if signal is None:
-            logger.info(f"{instrument}: No signal (levels too far or trend blocks)")
+            logger.info(f"{instrument}: No signal (levels too far, RSI out of range, or trend blocks)")
         
         if signal:
             logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f} dist={best_dist:.1f}p rsi={rsi_value:.1f}")
@@ -619,8 +634,8 @@ class RSILiveTrader:
             logger.error(f"Error getting positions: {e}")
             return []
     
-    def place_order(self, instrument, direction, sl_pips=None, level_type=None):
-        """Place LIMIT order at swing level with TP/SL (v5.8: LIMIT at swing)"""
+    def place_order(self, instrument, direction, sl_pips=None, level_type=None, entry_level=None):
+        """Place MARKET or LIMIT entry with TP/SL"""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
@@ -645,20 +660,66 @@ class RSILiveTrader:
             
             logger.info(f"  SL calculation: {sl_pips:.1f} pips (fixed)")
             
-            # Option B: MARKET entry at current price after H1 bar close
+            # Safety-net: cancel any existing orders for this instrument
+            # at FXCM before placing a new one (prevents orphan pileup)
+            try:
+                orders = self.fx.get_table(ForexConnect.ORDERS)
+                if orders.size > 0:
+                    cols = orders.get_row(0).columns
+                    col_names = [cols.get(i).id for i in range(cols.size)]
+                    oid_idx = col_names.index('order_id')
+                    offer_idx = col_names.index('offer_id')
+                    amt_idx = col_names.index('amount')
+                    bs_idx = col_names.index('buy_sell')
+                    rate_idx = col_names.index('rate')
+                    acct_id = account.account_id
+                    cancelled_orphans = 0
+                    for j in range(orders.size):
+                        o = orders.get_row(j)
+                        if str(o.get_cell(offer_idx)) == str(offer.offer_id):
+                            oid = str(o.get_cell(oid_idx))
+                            cancel_req = self.fx.create_order_request(
+                                command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                                order_type=fxcorepy.Constants.Orders.LIMIT,
+                                OFFER_ID=str(offer.offer_id),
+                                ACCOUNT_ID=acct_id,
+                                ORDER_ID=oid,
+                                AMOUNT=o.get_cell(amt_idx),
+                                BUY_SELL=o.get_cell(bs_idx),
+                                RATE=o.get_cell(rate_idx),
+                            )
+                            cancel_resp = self.fx.send_request(cancel_req)
+                            if cancel_resp:
+                                cancelled_orphans += 1
+                    if cancelled_orphans > 0:
+                        logger.warning(f"[SAFETY] Cancelled {cancelled_orphans} existing order(s) for {instrument} before placing new order")
+            except Exception as e:
+                logger.warning(f"[SAFETY] Cleanup failed for {instrument}: {e} — proceeding anyway")
+
+            # BO → LIMIT at swing level, MR → MARKET at current price
+            is_bo = level_type in ('SWING_HIGH_BREAK', 'SWING_LOW_BREAK')
+            use_limit = is_bo and entry_level is not None
+
+            if use_limit:
+                entry_price = entry_level
+                order_type = fxcorepy.Constants.Orders.LIMIT_ENTRY
+                label = "LIMIT"
+            else:
+                entry_price = offer.ask if direction == 'LONG' else offer.bid
+                order_type = fxcorepy.Constants.Orders.MARKET_OPEN
+                label = "MARKET"
+
             if direction == 'LONG':
-                entry_price = offer.ask  # Market buy at ask
                 sl_price = entry_price - (sl_pips * pip_mult)
                 tp_price = entry_price + (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.BUY
             else:
-                entry_price = offer.bid  # Market sell at bid
                 sl_price = entry_price + (sl_pips * pip_mult)
                 tp_price = entry_price - (TP_PIPS * pip_mult)
                 buy_sell = fxcorepy.Constants.SELL
             
             logger.info(f"\n{'='*60}")
-            logger.info(f"MARKET ORDER: {instrument} {direction}")
+            logger.info(f"{label} ORDER: {instrument} {direction}")
             logger.info(f"{'='*60}")
             logger.info(f"  Entry: {entry_price:.5f}")
             logger.info(f"  TP: {tp_price:.5f} ({TP_PIPS} pips)")
@@ -667,7 +728,7 @@ class RSILiveTrader:
             
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,
-                order_type=fxcorepy.Constants.Orders.MARKET_OPEN,
+                order_type=order_type,
                 OFFER_ID=offer.offer_id,
                 ACCOUNT_ID=account.account_id,
                 BUY_SELL=buy_sell,
@@ -699,6 +760,10 @@ class RSILiveTrader:
                 
                 self._save_trade(trade_record)
                 
+                if use_limit:
+                    bar_key = f"{instrument}_{datetime.now().strftime('%Y-%m-%d %H:00')}"
+                    self.pending_limits[instrument] = (response.order_id, bar_key)
+                
                 return response.order_id
             else:
                 logger.error("Failed to place order - response was None")
@@ -713,6 +778,59 @@ class RSILiveTrader:
                 import traceback
                 traceback.print_exc()
             return None
+    
+    def _cancel_stale_limit(self, instrument):
+        """Cancel unfilled LIMIT from previous H1 bar. Keep tracking if cancel fails."""
+        if instrument not in self.pending_limits:
+            return
+        order_id, bar_key = self.pending_limits[instrument]
+        current_key = f"{instrument}_{datetime.now().strftime('%Y-%m-%d %H:00')}"
+        if bar_key == current_key:
+            return
+        try:
+            orders = self.fx.get_table(ForexConnect.ORDERS)
+            if orders.size == 0:
+                del self.pending_limits[instrument]
+                return
+            # Map ORDERS column names to indices
+            cols = orders.get_row(0).columns
+            col_names = [cols.get(i).id for i in range(cols.size)]
+            oid_idx = col_names.index('order_id')
+            found = False
+            for i in range(orders.size):
+                o = orders.get_row(i)
+                if str(o.get_cell(oid_idx)) == str(order_id):
+                    found = True
+                    # Get all fields needed for full DELETE_ORDER
+                    offer_idx = col_names.index('offer_id')
+                    amt_idx = col_names.index('amount')
+                    bs_idx = col_names.index('buy_sell')
+                    rate_idx = col_names.index('rate')
+                    ofr_id = str(o.get_cell(offer_idx))
+                    accounts = self.fx.get_table(ForexConnect.ACCOUNTS)
+                    acct_id = accounts.get_row(0).account_id if accounts.size > 0 else ''
+                    request = self.fx.create_order_request(
+                        command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                        order_type=fxcorepy.Constants.Orders.LIMIT,
+                        OFFER_ID=ofr_id,
+                        ACCOUNT_ID=acct_id,
+                        ORDER_ID=str(order_id),
+                        AMOUNT=o.get_cell(amt_idx),
+                        BUY_SELL=o.get_cell(bs_idx),
+                        RATE=o.get_cell(rate_idx),
+                    )
+                    response = self.fx.send_request(request)
+                    logger.info(f"{instrument}: DELETE_ORDER response for {order_id}: {response}")
+                    if response:
+                        logger.info(f"{instrument}: Canceled stale LIMIT {order_id} (bar {bar_key})")
+                        del self.pending_limits[instrument]
+                    else:
+                        logger.warning(f"{instrument}: DELETE_ORDER returned no response for {order_id} — keeping tracking")
+                    break
+            if not found:
+                del self.pending_limits[instrument]
+        except Exception as e:
+            logger.warning(f"{instrument}: Failed to cancel stale LIMIT {order_id}: {e} — keeping tracking for retry")
     
     def check_signals(self):
         """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY with SESSION FILTER"""
@@ -733,9 +851,14 @@ class RSILiveTrader:
             logger.info(f"\n--- Checking {instrument} ---")
             
             offer = self.get_offer(instrument)
-            if offer:
-                spread = (offer.ask - offer.bid) * 10000 if 'JPY' not in instrument else (offer.ask - offer.bid) * 100
-                logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
+            if offer is None:
+                logger.warning(f"{instrument}: Cannot get offer - skipping signal check")
+                results.append({'instrument': instrument, 'status': 'no_offer'})
+                continue
+            spread = (offer.ask - offer.bid) * 10000 if 'JPY' not in instrument else (offer.ask - offer.bid) * 100
+            logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
+            
+            self._cancel_stale_limit(instrument)
             
             # Check if a trade already executed this cycle (correlation filter for JPY pairs)
             if self._signal_fired_this_cycle:
@@ -793,7 +916,7 @@ class RSILiveTrader:
             logger.info(f"EXECUTING TRADE: {instrument} {signal}")
             logger.info(f"{'='*60}")
             
-            order_id = self.place_order(instrument, signal, sl_pips=sl_pips, level_type=level_type)
+            order_id = self.place_order(instrument, signal, sl_pips=sl_pips, level_type=level_type, entry_level=entry_level)
             
             if order_id:
                 self._signal_fired_this_cycle = True  # Block other JPY pairs this cycle
@@ -897,9 +1020,6 @@ class RSILiveTrader:
                     current_rate = offer.bid if direction > 0 else offer.ask
                     pnl_pips = (current_rate - entry_rate) / pip_mult * direction
                     
-                    # Get current P/L in dollars
-                    pip_value = pip_mult * 10000 if pip_mult == 0.0001 else pip_mult * 100
-                    pnl_dollars = pnl_pips * pip_value * abs(trade.amount) / 1000
                     
                     # Record position state
                     position_record = {
@@ -911,7 +1031,7 @@ class RSILiveTrader:
                         'current_rate': float(current_rate),
                         'amount': abs(trade.amount),
                         'pnl_pips': round(pnl_pips, 2),
-                        'pnl_dollars': round(pnl_dollars, 2),
+                        'pnl_dollars': 0,
                         'tp_pips': TP_PIPS,
                         'sl_pips': current_sl_pips,
                         'status': 'TP' if pnl_pips >= TP_PIPS else ('SL' if pnl_pips <= -current_sl_pips else 'OPEN')
@@ -926,11 +1046,13 @@ class RSILiveTrader:
                         self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                         self.trailing_activated.pop(trade_id, None)
                         self.position_sl_pips.pop(trade_id, None)
+                        self.position_sl_pips.pop(instrument, None)
                     elif pnl_pips <= -current_sl_pips:
                         logger.info(f"{instrument} [TID:{trade_id}]: SL HIT {pnl_pips:.1f} pips (SL={current_sl_pips:.1f} pips, ATR-based) - CLOSING")
                         self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                         self.trailing_activated.pop(trade_id, None)
                         self.position_sl_pips.pop(trade_id, None)
+                        self.position_sl_pips.pop(instrument, None)
                     elif pnl_pips >= TRAIL_ACTIVATE_PIPS:
                         # v5.3/v5.4: PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
                         if not self.trailing_activated.get(trade_id):
@@ -947,6 +1069,7 @@ class RSILiveTrader:
                             self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                             self.trailing_activated.pop(trade_id, None)
                             self.position_sl_pips.pop(trade_id, None)
+                            self.position_sl_pips.pop(instrument, None)
                         else:
                             logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (trailing active, SL at +{TRAIL_STOP_PIPS} pips)")
                     else:
@@ -970,7 +1093,7 @@ class RSILiveTrader:
                 return
             
             account_id = account.account_id
-            offer = Common.get_offer(self.fx, instrument)
+            offer = self.get_offer(instrument)
             
             if not offer:
                 logger.error(f"{instrument}: Offer not found")
@@ -1027,11 +1150,8 @@ class RSILiveTrader:
                 
                 logger.info(f"{instrument}: Trade history updated - total trades: {len(self.trade_history)}")
                 
-                # Batch write trade history (every 5th close)
-                self._close_counter += 1
-                if self._close_counter % 5 == 0:
-                    with open('results/trade_history.json', 'w') as f:
-                        json.dump(self.trade_history, f, indent=2)
+                with open('results/trade_history.json', 'w') as f:
+                    json.dump(self.trade_history, f, indent=2)
                 
                 # Reset cooldown so new signals on this pair wait COOLDOWN_MINUTES after close
                 self.last_signal_time[instrument] = datetime.now()
@@ -1135,7 +1255,7 @@ class RSILiveTrader:
         # Check 2: Run test signal for EUR/JPY
         logger.info("[CHECK 2] Running test signal check on EUR/JPY...")
         try:
-            test_signal, test_rsi, test_regime, test_adx, test_entry, test_level, test_indicators = self.get_adaptive_signal('EUR/JPY')
+            test_signal, test_rsi, test_regime, test_adx, test_entry, test_level, test_sl_pips = self.get_adaptive_signal('EUR/JPY')
             if test_signal is not None:
                 logger.info(f"[PASS] Test signal: {test_signal} at {test_entry}")
             else:
@@ -1227,7 +1347,6 @@ class RSILiveTrader:
                     # Periodic report every hour
                     if (datetime.now() - self.last_report_time).total_seconds() >= 3600:
                         self._periodic_report()
-                        self._processed_bar.clear()
                         self.last_report_time = datetime.now()
                     
                     # Wait for next check
