@@ -914,7 +914,83 @@ RSI_OVERBOUGHT = 70  # For range mode
 
 ## Version History
 
-### Version 2.2 (Current) - Dynamic Direction Trading
+### Version 6.9.6 (Current) — Per-Pair Breakout Distance
+- BREAKOUT_CONFIRMATION_PIPS moved from global constant to per-pair in PAIRS_CONFIG
+- EUR/JPY: 1.5p, GBP/JPY: 1.5p, AUD/JPY: 5.0p
+- Driven by `scripts/optimize_breakout_distance.py` across 4 backtest runs (2,742 BO trades)
+- AUD/JPY: 2-5p zone loses -380p consistently across all runs; 5.0p threshold gains +450-475p
+- Trailing stop permanently removed (v6.9.5), legacy test files cleaned up
+- 245/245 unit tests passing
+
+### Version 6.9.5 — Remove Trailing Stop, SL 25→20
+- Trailing stop (EDIT_ORDER TGT=15/SL=5) removed entirely
+- Contradictory with 25p SL / 20p TP — trailing killed trades 3p from TP
+- MIN_SL_PIPS reduced from 25 to 20 (1:1 risk/reward with TP=20)
+- 8 trailing test scripts archived to `archive/trailing_experiments/`
+- 4 trailing tests replaced with 3 simplified TP tests
+
+### Version 6.9.4 — Defensive BO Distance + Level Exhaustion Guard
+- Minimum breakout distance: BO entries require price ≥ BREAKOUT_CONFIRMATION_PIPS (1.5p) past swing level
+- Level exhaustion guard: BO level marked exhausted for LEVEL_COOLDOWN_HOURS (4h) after LIMIT_ENTRY placement
+- Diagnosed 3 failed BO LONG trades (all had <1p breakout distance)
+- `scripts/diagnose_failed_bo_trades.py` created
+
+### Version 6.9.3 — Server-Side Trailing Stop (REMOVED in v6.9.5)
+- EDIT_ORDER-based trailing stop at TGT=15p / SL=5p
+- Tested live, backtest showed trailing improved WR but contradicted 20p TP
+- See `archive/version_docs/v69_3_SERVER_SIDE_TRAILING.md`
+
+### Version 6.9.2 — LIMIT Lifecycle Fix
+- Prevents premature cancellation of young LIMIT orders
+- Each BO LIMIT order tracked with timestamp; cancel only if >2h old
+- Pending alive → skip signals for same pair; filled/expired → clean tracking
+- 14 lifecycle tests covering all states
+
+### Version 6.9.1 — Double LIMIT Fix v2
+- Fixed duplicate LIMIT orders still appearing after v6.9
+- Safety net: cancel all pending orders for instrument before placing new BO LIMIT
+- Handles leftover orphans from previous runs
+
+### Version 6.9.0 — Double LIMIT Fix
+- Prevented duplicate pending LIMIT orders for same instrument/level
+- Cancel stale LIMITs older than same bar before placing new
+- v69_1_DOUBLE_LIMIT_FIX_V2_SPEC.md for deeper fix
+
+### Version 6.8.0 — LIMIT Entry for Breakout Signals
+- BO SHORT → sell LIMIT at swing_low (below market)
+- BO LONG → buy LIMIT at swing_high (above market)
+- MR signals remain MARKET order (at current price)
+- Prevented 64% of breakout SL hits vs MARKET entry
+
+### Version 6.7.0 — P1 Filter, H1 Trend, RSI Gates
+- P1 filter: skip BO signals <2p from nearest swing (prevents ghost breakouts)
+- H1 trend filter: 8-bar DI check blocks counter-trend signals
+- RSI gates: MR SHORT needs RSI>65, MR LONG needs RSI<35, BO needs RSI <60/>40
+- Bar dedup: one signal per H1 bar per instrument
+
+### Version 6.0.0 — Hybrid Approach v2 (MR + Breakout, 4 pairs)
+- 4 signal paths in priority order: MR SHORT → BO SHORT → MR LONG → BO LONG
+- H4 ADX+DI trend filter blocks counter-trend MR signals
+- Swing point detection on H4 data
+- ATR-based SL removed in favor of fixed MIN_SL_PIPS
+
+### Version 5.10.5 — Nearest Swing Fix
+- Mean-reversion checks CLOSEST swing level (not most recent)
+- Simple peak detection (lookback=1) finds ALL nearby support/resistance
+- Signal priority: Breakout → Counter-trend → Mean-reversion (nearest)
+
+### Version 5.7-5.10 — Entry Distance → Counter-Trend → Mean-Reversion
+- v5.7: Entry distance filter (15 pips max from swing)
+- v5.8: LIMIT orders at swing level
+- v5.9: Counter-trend signals (5 pips reverse)
+- v5.10: Mean-reversion (35 pips threshold, no RSI required)
+
+### Version 5.4 — ATR-Based Stop Loss (Replaced by Fixed SL in v6.0)
+- SL = max(ATR_H1 * 1.5, 25 pips)
+- 75.0% WR, +2,442 pips over 90 days
+- Fixed SL at 25p replaced ATR approach in v6.0
+
+### Version 2.2 — Dynamic Direction Trading
 - All pairs trade both directions
 - Pattern detection fixed
 - Documentation comprehensive
