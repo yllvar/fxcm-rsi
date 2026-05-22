@@ -914,7 +914,16 @@ RSI_OVERBOUGHT = 70  # For range mode
 
 ## Version History
 
-### Version 6.9.6 (Current) — Per-Pair Breakout Distance
+### Version 6.10 (Current) — Spread-Aware LIMIT Entry Buffer
+- LIMIT entries now shift toward fill direction by half the current spread
+- Formula: `entry_price = entry_level ± max(pip_mult * 0.5, spread * 0.5)`
+- Prevents missed fills when Ask (not Bid) must reach a Buy LIMIT (and vice versa for Sell)
+- Real case: GBP/JPY Buy LIMIT at 213.491 never filled despite Bid pulling close; with buffer it would fill when Bid reaches 213.477 instead of 213.462
+- SL/TP auto-adjust (derived from entry_price), no signal logic changes
+- `scripts/check_pending_order.py`: diagnostic tool for pending order investigation
+- `docs/v610_LIMIT_SPREAD_BUFFER.md`: full implementation plan
+
+### Version 6.9.6 — Per-Pair Breakout Distance
 - BREAKOUT_CONFIRMATION_PIPS moved from global constant to per-pair in PAIRS_CONFIG
 - EUR/JPY: 1.5p, GBP/JPY: 1.5p, AUD/JPY: 5.0p
 - Driven by `scripts/optimize_breakout_distance.py` across 4 backtest runs (2,742 BO trades)

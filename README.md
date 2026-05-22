@@ -1,6 +1,6 @@
 # ForexConnect Forex Trading Bot
 
-**Version 6.9.6** — Automated FXCM paper trading bot using a hybrid mean-reversion + breakout strategy on JPY crosses.
+**Version 6.10** — Automated FXCM paper trading bot using a hybrid mean-reversion + breakout strategy on JPY crosses.
 
 ## Quick Start
 
@@ -43,6 +43,14 @@ All trading logic lives in one file: **`live_trading_production.py`** (~1,400 li
 - **Fixed TP:** 20 pips (TP_PISTS)
 - **No trailing stop** (removed in v6.9.5 — contradictory with 1:1 R:R)
 - Positions closed manually in `manage_positions()` when P/L reaches ±SL/TP
+
+### Spread Buffer for LIMIT Entries (v6.10)
+
+LIMIT entries are shifted toward the fill direction by half the current spread:
+- BO LONG (Buy LIMIT): `entry = swing_high + spread * 0.5`
+- BO SHORT (Sell LIMIT): `entry = swing_low - spread * 0.5`
+- Floor: 0.5 pips minimum buffer
+- Prevents missed fills when Ask/Bid spread blocks entry at exact swing level
 
 ## Current Parameters
 
@@ -116,6 +124,7 @@ railway logs <deployment-id>
 
 | Version | Date | Key Change |
 |---------|------|------------|
+| **6.10** | **May 22** | **Spread-aware LIMIT buffer (half-spread shift toward fill)** |
 | 6.9.6 | May 22 | Per-pair breakout_conf (EUR 1.5, GBP 1.5, AUD 5.0) |
 | 6.9.5 | May 21 | Remove trailing stop, SL 25→20 |
 | 6.9.4 | May 21 | Min breakout distance (1.5p) + level exhaustion guard (4h) |
