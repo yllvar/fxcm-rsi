@@ -62,7 +62,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.9.6"  # Per-pair breakout_conf_pips: EUR/JPY 1.5, GBP/JPY 1.5, AUD/JPY 5.0
+VERSION = "6.10"  # Spread-aware LIMIT entry buffer (half-spread shift toward fill)
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
@@ -704,9 +704,15 @@ class RSILiveTrader:
             use_limit = is_bo and entry_level is not None
 
             if use_limit:
-                entry_price = entry_level
+                spread = offer.ask - offer.bid
+                buffer = max(pip_mult * 0.5, spread * 0.5)
+                if direction == 'LONG':
+                    entry_price = entry_level + buffer
+                else:
+                    entry_price = entry_level - buffer
                 order_type = fxcorepy.Constants.Orders.LIMIT_ENTRY
                 label = "LIMIT"
+                logger.info(f"  Spread buffer: +{buffer / pip_mult:.1f}p (spread={spread / pip_mult:.1f}p, half={spread * 0.5 / pip_mult:.1f}p)")
             else:
                 entry_price = offer.ask if direction == 'LONG' else offer.bid
                 order_type = fxcorepy.Constants.Orders.MARKET_OPEN
