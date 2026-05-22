@@ -62,7 +62,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.10"  # Spread-aware LIMIT entry buffer (half-spread shift toward fill)
+VERSION = "6.11"  # H4 DI directional preference for BO signals
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
@@ -402,6 +402,15 @@ class RSILiveTrader:
         
         df_h4 = self.calculate_adx(df_h4, 14)
         
+        # H4 DI directional preference — soft bias filter for BO signals
+        di_pos = df_h4['DI+'].iloc[-1] if 'DI+' in df_h4.columns else 0
+        di_neg = df_h4['DI-'].iloc[-1] if 'DI-' in df_h4.columns else 0
+        di_valid = not (pd.isna(di_pos) or pd.isna(di_neg) or di_pos == 0 or di_neg == 0)
+        if di_valid:
+            h4_di_bullish = di_pos > di_neg
+        else:
+            h4_di_bullish = False  # Don't filter if DI data is invalid
+        
         # Get H1 data for RSI confirmation, ATR, and swing detection
         df_signal = self.get_historical_data(instrument, SIGNAL_TIMEFRAME, days=SIGNAL_DAYS)
         if df_signal is None or len(df_signal) < 30:
@@ -559,7 +568,7 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [RSI GATE] MR SHORT blocked - RSI {rsi_value:.1f} <= 65")
         
         # Breakout SHORT below swing_low (momentum following in downtrend)
-        if nearest_low is not None and not recent_uptrend:
+        if nearest_low is not None and not recent_uptrend and not h4_di_bullish:
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
                 if dist_to_low_break < breakout_conf:
@@ -574,6 +583,8 @@ class RSILiveTrader:
                             best_dist = dist_to_low_break
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO SHORT blocked - RSI {rsi_value:.1f} >= 60")
+        elif nearest_low is not None and h4_di_bullish:
+            logger.info(f"{instrument}: [DI BIAS] H4 DI+ {di_pos:.1f} > DI- {di_neg:.1f} — bullish, skipping SHORT")
         
         # MR LONG at nearest swing_low (skip if in downtrend)
         if nearest_low is not None and not recent_downtrend:
@@ -590,7 +601,7 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [RSI GATE] MR LONG blocked - RSI {rsi_value:.1f} >= 35")
         
         # Breakout LONG above swing_high (momentum following in uptrend)
-        if nearest_high is not None and not recent_downtrend:
+        if nearest_high is not None and not recent_downtrend and h4_di_bullish:
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
                 if dist_to_high_break < breakout_conf:
@@ -605,6 +616,8 @@ class RSILiveTrader:
                             best_dist = dist_to_high_break
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO LONG blocked - RSI {rsi_value:.1f} <= 40")
+        elif nearest_high is not None and not h4_di_bullish:
+            logger.info(f"{instrument}: [DI BIAS] H4 DI- {di_neg:.1f} > DI+ {di_pos:.1f} — bearish, skipping LONG")
         
         if signal is None:
             logger.info(f"{instrument}: No signal (levels too far, RSI out of range, or trend blocks)")
