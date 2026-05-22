@@ -13,7 +13,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from live_trading_production import (
-    RSILiveTrader, TP_PIPS, MIN_SL_PIPS, ATR_SL_MULTIPLIER,
+    RSILiveTrader, TP_PIPS, MIN_SL_PIPS,
     MEAN_REVERSION_THRESHOLD, VERSION, BREAKOUT_CONFIRMATION_PIPS
 )
 
@@ -84,9 +84,6 @@ class TestVersion:
 
     def test_sl_min_positive(self):
         assert MIN_SL_PIPS > 0
-
-    def test_atr_multiplier_positive(self):
-        assert ATR_SL_MULTIPLIER > 0
 
     def test_mr_threshold_positive(self):
         assert MEAN_REVERSION_THRESHOLD > 0
@@ -315,16 +312,8 @@ class TestPositionManagement:
         tp = entry - (TP_PIPS * PIP)
         assert tp == 99.80
 
-    def test_sl_floor(self):
-        atr_low = 0.05
-        sl = max((atr_low / PIP) * ATR_SL_MULTIPLIER, MIN_SL_PIPS)
-        assert sl >= MIN_SL_PIPS
-
-    def test_sl_atr_scaling(self):
-        atr = 0.20
-        expected = max(20 * 1.5, 25)  # 30
-        sl = max((atr / PIP) * ATR_SL_MULTIPLIER, MIN_SL_PIPS)
-        assert sl == expected
+    def test_sl_fixed_at_min(self):
+        assert MIN_SL_PIPS == 20
 
     def test_cooldown_active(self):
         self.t.last_signal_time['TEST'] = datetime.now() - timedelta(hours=1)

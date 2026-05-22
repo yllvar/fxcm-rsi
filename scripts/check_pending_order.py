@@ -11,8 +11,8 @@ import numpy as np
 from datetime import datetime, timedelta
 from forexconnect import fxcorepy, ForexConnect, Common
 
-USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
-PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
+USER_ID = os.environ.get('FXCM_USER_ID')
+PASSWORD = os.environ.get('FXCM_PASSWORD')
 URL = os.environ.get('FXCM_URL', 'www.fxcorporate.com/Hosts.jsp')
 CONNECTION = os.environ.get('FXCM_CONNECTION', 'Demo')
 

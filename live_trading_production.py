@@ -62,9 +62,8 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.11"  # H4 DI directional preference for BO signals
+VERSION = "6.12"  # BO mid-bar signal — remove minute 50 gate
 ATR_PERIOD = 14  # ATR calculation period
-ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
 SIGNAL_TIMEFRAME = 'H1'  # 1-hour data for RSI, ATR, and swing detection
@@ -149,7 +148,7 @@ class RSILiveTrader:
         logger.info(f"Connection: {CONNECTION}")
         logger.info(f"Pairs: {PAIRS}")
         logger.info(f"Strategy: Hybrid (Price + RSI + DI)")
-        logger.info(f"  - ATR-based SL: {ATR_SL_MULTIPLIER}x ATR (min {MIN_SL_PIPS} pips)")
+        logger.info(f"  - Fixed SL: {MIN_SL_PIPS} pips")
         logger.info(f"  - Fixed TP: {TP_PIPS} pips")
         logger.info(f"  - DI Validation: NaN/None checks implemented")
         logger.info(f"  - RSI NaN handling: additional safeguards added")
@@ -950,12 +949,7 @@ class RSILiveTrader:
                 if exhausted:
                     continue
             
-            # Option B: process signal once per H1 bar — fire near bar close (minute >= 50)
-            now_minute = datetime.now().minute
-            if now_minute < 50:
-                logger.info(f"{instrument}: Bar not closed yet (minute={now_minute}), waiting for H1 close")
-                results.append({'instrument': instrument, 'status': 'waiting_bar_close', 'minute': now_minute})
-                continue
+            # Signals fire mid-bar. BO LIMITs capture intra-bar pullbacks.
             bar_key = f"{instrument}_{datetime.now().strftime('%Y-%m-%d %H:00')}"
             if bar_key in self._processed_bar:
                 logger.info(f"{instrument}: Bar already processed, skipping")
@@ -1301,7 +1295,6 @@ class RSILiveTrader:
         logger.info(f"  CHECK_INTERVAL: {CHECK_INTERVAL}s")
         logger.info(f"  TP_PIPS: {TP_PIPS}")
         logger.info(f"  MIN_SL_PIPS: {MIN_SL_PIPS}")
-        logger.info(f"  ATR_SL_MULTIPLIER: {ATR_SL_MULTIPLIER}")
         for pair, cfg in PAIRS_CONFIG.items():
             logger.info(f"  {pair}.breakout_conf_pips: {cfg.get('breakout_conf_pips', BREAKOUT_CONFIRMATION_PIPS)}")
         logger.info(f"  BREAKOUT_CONFIRMATION_PIPS (default): {BREAKOUT_CONFIRMATION_PIPS}")

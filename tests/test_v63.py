@@ -12,7 +12,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from live_trading_production import (
-    RSILiveTrader, TP_PIPS, MIN_SL_PIPS, ATR_SL_MULTIPLIER,
+    RSILiveTrader, TP_PIPS, MIN_SL_PIPS,
     MEAN_REVERSION_THRESHOLD,
     VERSION, COOLDOWN_MINUTES, fxcorepy
 )
@@ -415,14 +415,8 @@ class TestExitLogic:
         tp = entry - (TP_PIPS * PIP)
         assert tp == 99.80
 
-    def test_sl_minimum_floor(self):
-        atr = 0.05
-        sl = max((atr/PIP)*ATR_SL_MULTIPLIER, MIN_SL_PIPS)
-        assert sl >= MIN_SL_PIPS
-
-    def test_sl_atr_scaling_rejected(self):
-        """ATR-based SL was rejected. SL is fixed at MIN_SL_PIPS=20."""
-        assert MIN_SL_PIPS == 20, "SL is always 20 pips (ATR-based SL rejected by data)"
+    def test_sl_fixed_at_min(self):
+        assert MIN_SL_PIPS == 20
 
 
 # ═══════════════════════════════════════════════════════════
@@ -728,7 +722,7 @@ class TestVersionAndConstants:
 
     def test_all_constants_defined(self):
         assert all(v is not None for v in [
-            TP_PIPS, MIN_SL_PIPS, ATR_SL_MULTIPLIER,
+            TP_PIPS, MIN_SL_PIPS,
             MEAN_REVERSION_THRESHOLD, VERSION
         ])
 
@@ -897,10 +891,10 @@ class TestFullPipeline:
         # Run one check cycle
         t.check_signals()
         
-        # Verify MARKET_OPEN order type used if any order was placed
+        # Verify order type is valid (MR→MARKET, BO→LIMIT)
         if self._order_types_used:
             for ot in self._order_types_used:
-                assert ot == fxcorepy.Constants.Orders.MARKET_OPEN, f"Expected MARKET_OPEN, got {ot}"
+                assert ot in [fxcorepy.Constants.Orders.MARKET_OPEN, fxcorepy.Constants.Orders.LIMIT_ENTRY], f"Unexpected order type: {ot}"
         
         # Verify get_open_positions returns 0 when TRADES is empty
         positions = t.get_open_positions()

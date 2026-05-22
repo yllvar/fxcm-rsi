@@ -266,13 +266,13 @@ class TestBarDedupTiming:
 
     @patch('live_trading_production.PAIRS', ['EUR/JPY'])
     @patch('live_trading_production.COOLDOWN_MINUTES', 0)
-    def test_blocked_when_minute_below_50(self):
+    def test_fires_mid_bar_before_minute_50(self):
         t = self._make()
         with patch('live_trading_production.datetime') as dt:
             dt.now.return_value = datetime(2026, 5, 8, 14, 30)
             dt.strftime = staticmethod(datetime.strftime)
             t.check_signals()
-        assert t.total_signals == 0
+        assert t.total_signals == 1
 
     @patch('live_trading_production.PAIRS', ['EUR/JPY'])
     @patch('live_trading_production.COOLDOWN_MINUTES', 0)
@@ -374,11 +374,11 @@ class TestCheckSignalsGuards:
 
 
 # ═══════════════════════════════════════════════════════════
-# MODULE 6: MANAGE POSITIONS — TP/SL/TRAILING
+# MODULE 6: MANAGE POSITIONS — TP/SL
 # ═══════════════════════════════════════════════════════════
 
 class TestManagePositions:
-    """manage_positions TP/SL/trailing decisions via mocked FXCM tables."""
+    """manage_positions TP/SL decisions via mocked FXCM tables."""
 
     def _setup(self, trades, bid=105.0, ask=105.03, instr='EUR/JPY'):
         t = base_trader()
@@ -432,14 +432,14 @@ class TestManagePositions:
         t.manage_positions()
         t.close_position.assert_not_called()
 
-    def test_trailing_activates_at_15p_long(self):
+    def test_tp_at_20p_long(self):
         """TP hit at +20p → close called."""
         t = self._setup([make_mock_trade(open_rate=105.00)], bid=105.20)
         t.position_sl_pips['T1'] = 20
         t.manage_positions()
         t.close_position.assert_called_once()
 
-    def test_trailing_activates_at_15p_short(self):
+    def test_tp_at_20p_short(self):
         """TP hit on SHORT → close called."""
         t = self._setup([make_mock_trade(open_rate=105.00, buy_sell='S')], ask=104.80)
         t.position_sl_pips['T1'] = 20

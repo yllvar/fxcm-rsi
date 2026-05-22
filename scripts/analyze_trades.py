@@ -7,8 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from forexconnect import ForexConnect
 
-FXCM_USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
-FXCM_PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
+FXCM_USER_ID = os.environ.get('FXCM_USER_ID')
+FXCM_PASSWORD = os.environ.get('FXCM_PASSWORD')
 FXCM_URL = os.environ.get('FXCM_URL', 'www.fxcorporate.com/Hosts.jsp')
 FXCM_CONNECTION = os.environ.get('FXCM_CONNECTION', 'Demo')
 

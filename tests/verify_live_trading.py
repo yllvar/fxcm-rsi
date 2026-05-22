@@ -18,11 +18,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from forexconnect import ForexConnect, fxcorepy, Common
 import pandas as pd
 
-# Configuration
-USER_ID = 'D103537483'
-PASSWORD = 'gUy7p'
-URL = 'www.fxcorporate.com/Hosts.jsp'
-CONNECTION = 'Demo'
+# Configuration (overridable via env vars)
+USER_ID = os.environ.get('FXCM_USER_ID', '')
+PASSWORD = os.environ.get('FXCM_PASSWORD', '')
+URL = os.environ.get('FXCM_URL', 'www.fxcorporate.com/Hosts.jsp')
+CONNECTION = os.environ.get('FXCM_CONNECTION', 'Demo')
 
 PAIRS = ['GBP/USD', 'USD/JPY']
 RSI_PERIOD = 14
