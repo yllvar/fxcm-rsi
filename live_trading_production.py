@@ -45,25 +45,28 @@ PAIRS_CONFIG = {
     'EUR/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
+        'breakout_conf_pips': 1.5,
     },
     'GBP/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
+        'breakout_conf_pips': 1.5,
     },
     'AUD/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
+        'breakout_conf_pips': 5.0,
     },
 }
 
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
-MIN_SL_PIPS = 25  # Minimum SL distance (ATR floor)
-VERSION = "6.9.1"  # Fix: proper ORDERS column map + full DELETE_ORDER params
+MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
+VERSION = "6.9.6"  # Per-pair breakout_conf_pips: EUR/JPY 1.5, GBP/JPY 1.5, AUD/JPY 5.0
 ATR_PERIOD = 14  # ATR calculation period
 ATR_SL_MULTIPLIER = 1.5  # SL = ATR * multiplier
-TRAIL_ACTIVATE_PIPS = 15  # Activate trailing when profit reaches this
-TRAIL_STOP_PIPS = 5  # Move SL to this many pips when trailing activated
+BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
+LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
 SIGNAL_TIMEFRAME = 'H1'  # 1-hour data for RSI, ATR, and swing detection
 SIGNAL_DAYS = 5  # Days of signal data to fetch
 COOLDOWN_MINUTES = 30  # Cooldown between signals on same pair
@@ -104,16 +107,12 @@ class RSILiveTrader:
         self.total_trades = 0
         self.trade_history = []
         
-        # TRAILING STOP TRACKING (v5.3)
-        # Track trailing stop activation and SL level for each instrument
-        self.trailing_activated = {}  # {instrument: True/False}
-        self.trailing_sl_level = {}   # {instrument: price_level}
-        
         # v5.4: ATR-based SL tracking per position
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
         self._processed_bar = set()  # Track processed H1 bars → one signal per bar
         self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
-        self.pending_limits = {}  # {instrument: (order_id, bar_key)}
+        self.pending_limits = {}  # {instrument: (order_id, placed_time)}
+        self.exhausted_bo_levels = {}  # {instrument: [(entry_level, expiry_time)]} — same-level refire guard
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -152,7 +151,6 @@ class RSILiveTrader:
         logger.info(f"Strategy: Hybrid (Price + RSI + DI)")
         logger.info(f"  - ATR-based SL: {ATR_SL_MULTIPLIER}x ATR (min {MIN_SL_PIPS} pips)")
         logger.info(f"  - Fixed TP: {TP_PIPS} pips")
-        logger.info(f"  - Trailing: activate +{TRAIL_ACTIVATE_PIPS}, stop +{TRAIL_STOP_PIPS}")
         logger.info(f"  - DI Validation: NaN/None checks implemented")
         logger.info(f"  - RSI NaN handling: additional safeguards added")
         logger.info(f"  - Order type: BO=LIMIT, MR=MARKET")
@@ -395,6 +393,7 @@ class RSILiveTrader:
         logger.debug(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
+        breakout_conf = PAIRS_CONFIG.get(instrument, {}).get('breakout_conf_pips', BREAKOUT_CONFIRMATION_PIPS)
         
         # Get H4 data for ADX/DI and trend
         df_h4 = self.get_historical_data(instrument, 'H4', days=10)
@@ -563,7 +562,9 @@ class RSILiveTrader:
         if nearest_low is not None and not recent_uptrend:
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
-                if dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
+                if dist_to_low_break < breakout_conf:
+                    logger.info(f"{instrument}: [BREAKOUT] BO SHORT — breakdown only {dist_to_low_break:.1f}p (need ≥{breakout_conf}p for this pair)")
+                elif dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value < 60:
                         is_better = signal is None or dist_to_low_break < best_dist
                         if is_better:
@@ -592,7 +593,9 @@ class RSILiveTrader:
         if nearest_high is not None and not recent_downtrend:
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
-                if dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
+                if dist_to_high_break < breakout_conf:
+                    logger.info(f"{instrument}: [BREAKOUT] BO LONG — breakout only {dist_to_high_break:.1f}p (need ≥{breakout_conf}p for this pair)")
+                elif dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value > 40:
                         is_better = signal is None or dist_to_high_break < best_dist
                         if is_better:
@@ -761,8 +764,14 @@ class RSILiveTrader:
                 self._save_trade(trade_record)
                 
                 if use_limit:
-                    bar_key = f"{instrument}_{datetime.now().strftime('%Y-%m-%d %H:00')}"
-                    self.pending_limits[instrument] = (response.order_id, bar_key)
+                    self.pending_limits[instrument] = (response.order_id, datetime.now())
+                    # Mark BO level as exhausted — prevent re-entry at same level
+                    if instrument not in self.exhausted_bo_levels:
+                        self.exhausted_bo_levels[instrument] = []
+                    self.exhausted_bo_levels[instrument].append(
+                        (entry_price, datetime.now() + timedelta(hours=LEVEL_COOLDOWN_HOURS))
+                    )
+                    logger.info(f"{instrument}: BO level {entry_price:.5f} marked exhausted ({LEVEL_COOLDOWN_HOURS}h)")
                 
                 return response.order_id
             else:
@@ -780,12 +789,11 @@ class RSILiveTrader:
             return None
     
     def _cancel_stale_limit(self, instrument):
-        """Cancel unfilled LIMIT from previous H1 bar. Keep tracking if cancel fails."""
+        """Cancel unfilled LIMIT older than 2 hours. Keep tracking if cancel fails."""
         if instrument not in self.pending_limits:
             return
-        order_id, bar_key = self.pending_limits[instrument]
-        current_key = f"{instrument}_{datetime.now().strftime('%Y-%m-%d %H:00')}"
-        if bar_key == current_key:
+        order_id, placed_time = self.pending_limits[instrument]
+        if placed_time and (datetime.now() - placed_time).total_seconds() < 7200:
             return
         try:
             orders = self.fx.get_table(ForexConnect.ORDERS)
@@ -822,7 +830,7 @@ class RSILiveTrader:
                     response = self.fx.send_request(request)
                     logger.info(f"{instrument}: DELETE_ORDER response for {order_id}: {response}")
                     if response:
-                        logger.info(f"{instrument}: Canceled stale LIMIT {order_id} (bar {bar_key})")
+                        logger.info(f"{instrument}: Canceled stale LIMIT {order_id}")
                         del self.pending_limits[instrument]
                     else:
                         logger.warning(f"{instrument}: DELETE_ORDER returned no response for {order_id} — keeping tracking")
@@ -872,6 +880,14 @@ class RSILiveTrader:
                 results.append({'instrument': instrument, 'status': 'has_position'})
                 continue
             
+            # Check if pending LIMIT still active — skip signal to avoid replacement
+            if instrument in self.pending_limits:
+                _, pt = self.pending_limits[instrument]
+                if pt and (datetime.now() - pt).total_seconds() < 7200:
+                    logger.info(f"{instrument}: Pending LIMIT still active — skipping signal check")
+                    results.append({'instrument': instrument, 'status': 'pending_limit'})
+                    continue
+            
             signal, rsi, regime, adx, entry_level, level_type, sl_pips = self.get_adaptive_signal(instrument, offer=offer)
             
             rsi_str = f"{rsi:.2f}" if rsi is not None else "N/A"
@@ -898,6 +914,22 @@ class RSILiveTrader:
                 logger.info(f"{instrument}: Cooldown active, skipping")
                 results.append({'instrument': instrument, 'status': 'cooldown'})
                 continue
+            
+            # NEW v6.9.4: BO level exhaustion — prevent same-level re-entry within LEVEL_COOLDOWN_HOURS
+            if signal and level_type in ('SWING_HIGH_BREAK', 'SWING_LOW_BREAK'):
+                inst_levels = self.exhausted_bo_levels.get(instrument, [])
+                inst_levels = [(er, ut) for er, ut in inst_levels if datetime.now() < ut]
+                self.exhausted_bo_levels[instrument] = inst_levels
+                exhausted = False
+                for er, ut in inst_levels:
+                    pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.01)
+                    if abs(entry_level - er) < pip_mult * 1.5:
+                        logger.info(f"{instrument}: BO level {entry_level:.3f} exhausted — fired {int((ut-datetime.now()).total_seconds()/60)}min ago")
+                        results.append({'instrument': instrument, 'status': 'exhausted_level'})
+                        exhausted = True
+                        break
+                if exhausted:
+                    continue
             
             # Option B: process signal once per H1 bar — fire near bar close (minute >= 50)
             now_minute = datetime.now().minute
@@ -993,7 +1025,6 @@ class RSILiveTrader:
                     if instrument not in PAIRS:
                         continue
                     
-                    pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
                     buy_sell = str(trade.buy_sell).upper() if hasattr(trade, 'buy_sell') else 'B'
                     direction = 1 if 'B' in buy_sell else -1
                     entry_rate = trade.open_rate
@@ -1018,6 +1049,7 @@ class RSILiveTrader:
                         continue
                     
                     current_rate = offer.bid if direction > 0 else offer.ask
+                    pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
                     pnl_pips = (current_rate - entry_rate) / pip_mult * direction
                     
                     
@@ -1041,37 +1073,15 @@ class RSILiveTrader:
                     self._save_position_snapshot(position_record)
                     
                     if pnl_pips >= TP_PIPS:
-                        # TP HIT - close and reset trailing
                         logger.info(f"{instrument} [TID:{trade_id}]: TP HIT +{pnl_pips:.1f} pips - CLOSING")
                         self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                        self.trailing_activated.pop(trade_id, None)
                         self.position_sl_pips.pop(trade_id, None)
                         self.position_sl_pips.pop(instrument, None)
                     elif pnl_pips <= -current_sl_pips:
-                        logger.info(f"{instrument} [TID:{trade_id}]: SL HIT {pnl_pips:.1f} pips (SL={current_sl_pips:.1f} pips, ATR-based) - CLOSING")
+                        logger.info(f"{instrument} [TID:{trade_id}]: SL HIT {pnl_pips:.1f} pips - CLOSING")
                         self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                        self.trailing_activated.pop(trade_id, None)
                         self.position_sl_pips.pop(trade_id, None)
                         self.position_sl_pips.pop(instrument, None)
-                    elif pnl_pips >= TRAIL_ACTIVATE_PIPS:
-                        # v5.3/v5.4: PROPER TRAILING STOP - At +15 pips, move SL to +5 pips
-                        if not self.trailing_activated.get(trade_id):
-                            # First time reaching +15 pips - ACTIVATE trailing
-                            self.trailing_activated[trade_id] = True
-                            # Calculate trailing SL level: entry + 5 pips (for LONG) or entry - 5 pips (for SHORT)
-                            if direction > 0:
-                                self.trailing_sl_level[trade_id] = entry_rate + (TRAIL_STOP_PIPS * pip_mult)
-                            else:
-                                self.trailing_sl_level[trade_id] = entry_rate - (TRAIL_STOP_PIPS * pip_mult)
-                            logger.info(f"{instrument} [TID:{trade_id}]: TRAILING ACTIVATED +{pnl_pips:.1f} pips - SL at +{TRAIL_STOP_PIPS} pips ({self.trailing_sl_level[trade_id]:.5f})")
-                        elif current_rate <= self.trailing_sl_level.get(trade_id, 0) if direction > 0 else current_rate >= self.trailing_sl_level.get(trade_id, float('inf')):
-                            logger.info(f"{instrument} [TID:{trade_id}]: TRAILING SL HIT at +{TRAIL_STOP_PIPS} pips - CLOSING")
-                            self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                            self.trailing_activated.pop(trade_id, None)
-                            self.position_sl_pips.pop(trade_id, None)
-                            self.position_sl_pips.pop(instrument, None)
-                        else:
-                            logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (trailing active, SL at +{TRAIL_STOP_PIPS} pips)")
                     else:
                         logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f}, SL={current_sl_pips:.1f} pips)")
                     
@@ -1273,8 +1283,10 @@ class RSILiveTrader:
         logger.info(f"  TP_PIPS: {TP_PIPS}")
         logger.info(f"  MIN_SL_PIPS: {MIN_SL_PIPS}")
         logger.info(f"  ATR_SL_MULTIPLIER: {ATR_SL_MULTIPLIER}")
-        logger.info(f"  TRAIL_ACTIVATE_PIPS: {TRAIL_ACTIVATE_PIPS}")
-        logger.info(f"  TRAIL_STOP_PIPS: {TRAIL_STOP_PIPS}")
+        for pair, cfg in PAIRS_CONFIG.items():
+            logger.info(f"  {pair}.breakout_conf_pips: {cfg.get('breakout_conf_pips', BREAKOUT_CONFIRMATION_PIPS)}")
+        logger.info(f"  BREAKOUT_CONFIRMATION_PIPS (default): {BREAKOUT_CONFIRMATION_PIPS}")
+        logger.info(f"  LEVEL_COOLDOWN_HOURS: {LEVEL_COOLDOWN_HOURS}")
         logger.info(f"  MEAN_REVERSION_THRESHOLD: {MEAN_REVERSION_THRESHOLD}")
         logger.info(f"  ADX_STRONG_TREND: {ADX_STRONG_TREND}")
         logger.info(f"  ADX_RANGE: {ADX_RANGE}")

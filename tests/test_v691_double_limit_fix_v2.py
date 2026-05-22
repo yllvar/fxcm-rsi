@@ -7,14 +7,13 @@ Covers: column mapping, full params, safety-net for all order types, diagnostics
 import pytest
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timedelta
 from unittest.mock import MagicMock, patch, call
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from live_trading_production import (
     RSILiveTrader, TP_PIPS, MIN_SL_PIPS,
-    TRAIL_ACTIVATE_PIPS, TRAIL_STOP_PIPS,
     MEAN_REVERSION_THRESHOLD, COOLDOWN_MINUTES,
     MAX_OPEN_POSITIONS, PAIRS, fxcorepy, PAIRS_CONFIG
 )
@@ -85,8 +84,6 @@ def base_trader():
     t.fx = None
     t.close_position = MagicMock()
     t._save_position_snapshot = MagicMock()
-    t.trailing_activated = {}
-    t.trailing_sl_level = {}
     t.position_sl_pips = {}
     t.last_signal_time = {}
     t._processed_bar = set()
@@ -128,19 +125,16 @@ class TestCancelStaleLimit:
         t.fx.get_table.assert_not_called()
 
     def test_cancel_stale_same_bar_skips(self):
-        """bar_key matches current hour → no cancel, tracking preserved."""
-        now = datetime.now()
-        bar_key = f"AUD/JPY_{now.strftime('%Y-%m-%d %H:00')}"
-        t = self._setup(pending_limits={'AUD/JPY': ('ORD1', bar_key)})
+        """LIMIT < 2h old → no cancel, tracking preserved."""
+        t = self._setup(pending_limits={'AUD/JPY': ('ORD1', datetime.now() - timedelta(hours=1))})
         t._cancel_stale_limit('AUD/JPY')
         assert 'AUD/JPY' in t.pending_limits
         t.fx.get_table.assert_not_called()
 
     def test_cancel_stale_success_removes_tracking(self):
-        """DELETE_ORDER succeeds → pending_limits entry removed."""
-        bar_key = "AUD/JPY_2000-01-01 00:00"
+        """LIMIT > 2h old, DELETE_ORDER succeeds → tracking removed."""
         t = self._setup(
-            pending_limits={'AUD/JPY': ('ORD1', bar_key)},
+            pending_limits={'AUD/JPY': ('ORD1', datetime.now() - timedelta(hours=3))},
             order_row=make_mock_order('ORD1', 'AUD/JPY')
         )
         t._cancel_stale_limit('AUD/JPY')
@@ -148,10 +142,9 @@ class TestCancelStaleLimit:
         t.fx.send_request.assert_called_once()
 
     def test_cancel_stale_failure_keeps_tracking(self):
-        """DELETE_ORDER returns None → tracking preserved for retry."""
-        bar_key = "AUD/JPY_2000-01-01 00:00"
+        """LIMIT > 2h old, DELETE_ORDER returns None → tracking preserved for retry."""
         t = self._setup(
-            pending_limits={'AUD/JPY': ('ORD1', bar_key)},
+            pending_limits={'AUD/JPY': ('ORD1', datetime.now() - timedelta(hours=3))},
             order_row=make_mock_order('ORD1', 'AUD/JPY')
         )
         t.fx.send_request.return_value = None
@@ -160,20 +153,18 @@ class TestCancelStaleLimit:
         t.fx.send_request.assert_called_once()
 
     def test_cancel_stale_order_not_found_removes_tracking(self):
-        """Order already filled (ORDERS empty) → tracking cleaned up."""
-        bar_key = "AUD/JPY_2000-01-01 00:00"
+        """LIMIT > 2h old, already filled (not in ORDERS) → tracking cleaned up."""
         t = self._setup(
-            pending_limits={'AUD/JPY': ('ORD1', bar_key)}
+            pending_limits={'AUD/JPY': ('ORD1', datetime.now() - timedelta(hours=3))}
         )
         t._cancel_stale_limit('AUD/JPY')
         assert 'AUD/JPY' not in t.pending_limits
         t.fx.send_request.assert_not_called()
 
     def test_cancel_stale_exception_keeps_tracking(self):
-        """get_table raises → tracking preserved, error logged."""
-        bar_key = "AUD/JPY_2000-01-01 00:00"
+        """LIMIT > 2h old, get_table crashes → tracking preserved."""
         t = self._setup(
-            pending_limits={'AUD/JPY': ('ORD1', bar_key)}
+            pending_limits={'AUD/JPY': ('ORD1', datetime.now() - timedelta(hours=3))}
         )
         t.fx.get_table.side_effect = RuntimeError("connection lost")
         t._cancel_stale_limit('AUD/JPY')
@@ -328,11 +319,10 @@ class TestColumnMapping:
         return t
 
     def _setup_cancel_stale(self, order_row, pending_key='ORD1'):
-        bar_key = "AUD/JPY_2000-01-01 00:00"
         orders_table = make_orders_table([order_row], col_names=self.FXCM_COL_NAMES)
         accounts_table = make_account_table()
         t = base_trader()
-        t.pending_limits = {'AUD/JPY': (pending_key, bar_key)}
+        t.pending_limits = {'AUD/JPY': (pending_key, datetime.now() - timedelta(hours=3))}
         fx = MagicMock()
         t.fx = fx
 
@@ -415,7 +405,7 @@ class TestRecovery:
     def test_retry_after_failed_cancel(self):
         """Cycle 1: cancel fails (tracking kept). Cycle 2: retry succeeds."""
         t = TestCancelStaleLimit()._setup(
-            pending_limits={'AUD/JPY': ('ORD1', "AUD/JPY_2000-01-01 00:00")},
+            pending_limits={'AUD/JPY': ('ORD1', datetime.now() - timedelta(hours=3))},
             order_row=make_mock_order('ORD1', 'AUD/JPY')
         )
         t.fx.send_request.return_value = None

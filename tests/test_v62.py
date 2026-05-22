@@ -14,8 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from live_trading_production import (
     RSILiveTrader, TP_PIPS, MIN_SL_PIPS, ATR_SL_MULTIPLIER,
-    TRAIL_ACTIVATE_PIPS, TRAIL_STOP_PIPS,
-    MEAN_REVERSION_THRESHOLD, VERSION
+    MEAN_REVERSION_THRESHOLD, VERSION, BREAKOUT_CONFIRMATION_PIPS
 )
 
 PIP = 0.01
@@ -91,9 +90,6 @@ class TestVersion:
 
     def test_mr_threshold_positive(self):
         assert MEAN_REVERSION_THRESHOLD > 0
-
-    def test_trail_activate_greater_than_stop(self):
-        assert TRAIL_ACTIVATE_PIPS > TRAIL_STOP_PIPS
 
 
 # ============================================================
@@ -330,20 +326,6 @@ class TestPositionManagement:
         sl = max((atr / PIP) * ATR_SL_MULTIPLIER, MIN_SL_PIPS)
         assert sl == expected
 
-    def test_trailing_activate_long(self):
-        entry = 100.00
-        current = entry + (TRAIL_ACTIVATE_PIPS * PIP)
-        profit = (current - entry) / PIP
-        assert profit >= TRAIL_ACTIVATE_PIPS
-        assert entry + (TRAIL_STOP_PIPS * PIP) == 100.05
-
-    def test_trailing_activate_short(self):
-        entry = 100.00
-        current = entry - (TRAIL_ACTIVATE_PIPS * PIP)
-        profit = (entry - current) / PIP
-        assert profit >= TRAIL_ACTIVATE_PIPS
-        assert entry - (TRAIL_STOP_PIPS * PIP) == 99.95
-
     def test_cooldown_active(self):
         self.t.last_signal_time['TEST'] = datetime.now() - timedelta(hours=1)
         last = self.t.last_signal_time.get('TEST')
@@ -362,11 +344,8 @@ class TestPositionManagement:
         assert (datetime.now() - self.t.last_signal_time['TEST']).total_seconds() < 60
 
     def test_state_clear_on_close(self):
-        self.t.trailing_activated['TEST'] = True
         self.t.position_sl_pips['TEST'] = 30.0
-        self.t.trailing_activated.pop('TEST', None)
         self.t.position_sl_pips.pop('TEST', None)
-        assert 'TEST' not in self.t.trailing_activated
         assert 'TEST' not in self.t.position_sl_pips
 
 

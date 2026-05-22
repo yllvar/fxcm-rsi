@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from live_trading_production import (
     RSILiveTrader, TP_PIPS, MIN_SL_PIPS, ATR_SL_MULTIPLIER,
-    TRAIL_ACTIVATE_PIPS, TRAIL_STOP_PIPS, MEAN_REVERSION_THRESHOLD,
+    MEAN_REVERSION_THRESHOLD,
     VERSION, COOLDOWN_MINUTES, fxcorepy
 )
 
@@ -421,22 +421,8 @@ class TestExitLogic:
         assert sl >= MIN_SL_PIPS
 
     def test_sl_atr_scaling_rejected(self):
-        """ATR-based SL was rejected. SL is fixed at MIN_SL_PIPS=25."""
-        assert MIN_SL_PIPS == 25, "SL is always 25 pips (ATR-based SL rejected by data)"
-
-    def test_trailing_activates_long(self):
-        entry = 100.00
-        profit = TRAIL_ACTIVATE_PIPS * PIP / PIP
-        assert profit >= TRAIL_ACTIVATE_PIPS, f"Trailing activates at {TRAIL_ACTIVATE_PIPS}"
-        trail_sl = entry + (TRAIL_STOP_PIPS * PIP)
-        assert trail_sl == entry + 0.05
-
-    def test_trailing_activates_short(self):
-        entry = 100.00
-        profit = TRAIL_ACTIVATE_PIPS * PIP / PIP
-        assert profit >= TRAIL_ACTIVATE_PIPS
-        trail_sl = entry - (TRAIL_STOP_PIPS * PIP)
-        assert trail_sl == entry - 0.05
+        """ATR-based SL was rejected. SL is fixed at MIN_SL_PIPS=20."""
+        assert MIN_SL_PIPS == 20, "SL is always 20 pips (ATR-based SL rejected by data)"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -444,7 +430,7 @@ class TestExitLogic:
 # ═══════════════════════════════════════════════════════════
 
 class TestManagePositions:
-    """TP/SL/trailing logic — no mocks, pure if/elif/else — 4 tests"""
+    """TP/SL logic — no mocks, pure if/elif/else — 3 tests"""
 
     def test_tp_long_detects_hit(self):
         """P/L >= TP_PIPS → TP hit flagged."""
@@ -469,16 +455,6 @@ class TestManagePositions:
         pnl = (sl - entry) / PIP
         is_sl = pnl <= -MIN_SL_PIPS
         assert is_sl, f"P/L={pnl:.0f} <= -{MIN_SL_PIPS} should flag SL hit"
-
-    def test_trailing_activates_at_threshold(self):
-        """P/L >= TRAIL_ACTIVATE_PIPS → trailing should activate."""
-        entry = 100.00
-        current = entry + TRAIL_ACTIVATE_PIPS * PIP
-        pnl = (current - entry) / PIP
-        should_activate = pnl >= TRAIL_ACTIVATE_PIPS
-        assert should_activate, f"P/L={pnl:.0f} >= {TRAIL_ACTIVATE_PIPS} should trigger trailing"
-        trail_sl = entry + TRAIL_STOP_PIPS * PIP
-        assert trail_sl == 100.05, "Trailing SL should move to +5p for LONG"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -750,13 +726,9 @@ class TestVersionAndConstants:
     def test_mr_threshold_positive(self):
         assert MEAN_REVERSION_THRESHOLD > 0
 
-    def test_trail_activate_gt_stop(self):
-        assert TRAIL_ACTIVATE_PIPS > TRAIL_STOP_PIPS
-
     def test_all_constants_defined(self):
         assert all(v is not None for v in [
             TP_PIPS, MIN_SL_PIPS, ATR_SL_MULTIPLIER,
-            TRAIL_ACTIVATE_PIPS, TRAIL_STOP_PIPS,
             MEAN_REVERSION_THRESHOLD, VERSION
         ])
 

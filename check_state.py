@@ -37,7 +37,8 @@ if trades.size > 0:
     for i in range(trades.size):
         tr = trades.get_row(i)
         d = 'LONG' if tr.buy_sell == 'B' else 'SHORT'
-        print(f"  [{i+1}] {tr.instrument:<10} {d:<6} {tr.amount:>6}k @ {tr.open_rate:.5f}  P/L=${tr.gross_pl:+,.2f}")
+        amount_k = tr.amount // 1000
+        print(f"  [{i+1}] {tr.instrument:<10} {d:<6} {amount_k:>6}k @ {tr.open_rate:.5f}  P/L=${tr.gross_pl:+,.2f}")
 else:
     print(f"  None")
 
