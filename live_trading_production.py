@@ -616,7 +616,7 @@ class RSILiveTrader:
                             best_dist = dist_to_high_break
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO LONG blocked - RSI {rsi_value:.1f} <= 40")
-        elif nearest_high is not None and not h4_di_bullish:
+        elif nearest_high is not None and di_valid and not h4_di_bullish:
             logger.info(f"{instrument}: [DI BIAS] H4 DI- {di_neg:.1f} > DI+ {di_pos:.1f} — bearish, skipping LONG")
         
         if signal is None:
