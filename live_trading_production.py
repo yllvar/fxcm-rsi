@@ -568,7 +568,7 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [RSI GATE] MR SHORT blocked - RSI {rsi_value:.1f} <= 65")
         
         # Breakout SHORT below swing_low (momentum following in downtrend)
-        if nearest_low is not None and not recent_uptrend and not h4_di_bullish:
+        if nearest_low is not None and not recent_uptrend and (not di_valid or not h4_di_bullish):
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
                 if dist_to_low_break < breakout_conf:
@@ -583,7 +583,7 @@ class RSILiveTrader:
                             best_dist = dist_to_low_break
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO SHORT blocked - RSI {rsi_value:.1f} >= 60")
-        elif nearest_low is not None and h4_di_bullish:
+        elif nearest_low is not None and di_valid and h4_di_bullish:
             logger.info(f"{instrument}: [DI BIAS] H4 DI+ {di_pos:.1f} > DI- {di_neg:.1f} — bullish, skipping SHORT")
         
         # MR LONG at nearest swing_low (skip if in downtrend)
@@ -601,7 +601,7 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [RSI GATE] MR LONG blocked - RSI {rsi_value:.1f} >= 35")
         
         # Breakout LONG above swing_high (momentum following in uptrend)
-        if nearest_high is not None and not recent_downtrend and h4_di_bullish:
+        if nearest_high is not None and not recent_downtrend and (not di_valid or h4_di_bullish):
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
                 if dist_to_high_break < breakout_conf:
