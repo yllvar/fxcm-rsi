@@ -1,18 +1,18 @@
 # ForexConnect Trading Bot — Complete Strategy Documentation
 
-**Version:** 6.13 (May 24, 2026)  
-**File:** `live_trading_production.py` (~1,402 lines, single deployment file)  
+**Version:** 6.16 (May 26, 2026)  
+**File:** `live_trading_production.py` (~1,372 lines, single deployment file)  
 **Platform:** Railway cloud (24/7 headless), FXCM Demo  
 **Pairs:** EUR/JPY, GBP/JPY, AUD/JPY  
-**Strategy:** Hybrid mean-reversion + breakout with LIMIT entry
+**Strategy:** Breakout-only with LIMIT entry (MR paths removed in v6.16)
 
 ---
 
 ## 1. Strategy Identity
 
-A single-file Python bot that trades three JPY crosses on H1 data using four priority-ordered signal paths. Two paths are mean-reversion (enter against the nearest swing level via MARKET order). Two paths are breakout (enter with the trend past the nearest swing level via LIMIT order). All trades use fixed 20-pip SL and TP (1:1 R:R). The bot runs 24/7 on Railway with Docker.
+A single-file Python bot that trades three JPY crosses on H1 data using two breakout-only signal paths. Both paths enter via LIMIT order at swing levels. All trades use fixed 20-pip SL and TP (1:1 R:R). The bot runs 24/7 on Railway with Docker.
 
-The strategy was built iteratively over two months through data-driven backtesting, live paper trading, and systematic hypothesis testing. The final version (v6.13) is the result of rejecting more features than it keeps.
+The strategy was built iteratively over two months through data-driven backtesting, live paper trading, and systematic hypothesis testing. MR signal paths (mean-reversion at swing levels via MARKET order) were proven to have 0% WR against strong DI trends and were **removed in v6.16**. The current version (v6.16) is pure breakout with LIMIT entry.
 
 ---
 
@@ -236,71 +236,47 @@ Called every signal check cycle for each pair that has a tracked pending LIMIT.
 | **Shutdown** | `finally` block: `_final_report()` + `disconnect()` |
 | **API used per cycle** | 3-5 offers (get_offer), 1-3 history calls (get_historical_data), 1-3 TRADES reads, occasional ORDERS reads |
 
-## 2. The Four Signal Paths
+## 2. The Two Breakout-Only Signal Paths
 
-All signals are evaluated in `get_adaptive_signal()`. Paths run in priority order. A later path only overrides an earlier one if its swing distance is closer.
+All signals are evaluated in `get_adaptive_signal()`. Both paths are independent (different directions cannot conflict), so no priority override logic is needed. MR signal paths were **removed in v6.16** (proven 0% WR against H1 DI trend).
 
 | # | Path | Type | Entry | Trend Gate | RSI Gate | Distance Gate | What It Captures |
 |---|------|------|-------|------------|----------|---------------|------------------|
-| 1 | **MR SHORT** at swing_high | Mean-reversion | MARKET | Not uptrend | RSI > 65 | ≤ 35p from swing_high | Overbought rejection at resistance |
-| 2 | **BO SHORT** below swing_low | Breakout | LIMIT | Not uptrend | RSI < 60 | ≥ breakout_conf, ≤ 35p from swing_low | Momentum breakdown below support |
-| 3 | **MR LONG** at swing_low | Mean-reversion | MARKET | Not downtrend | RSI < 35 | ≤ 35p from swing_low | Oversold bounce at support |
-| 4 | **BO LONG** above swing_high | Breakout | LIMIT | Not downtrend | RSI > 40 | ≥ breakout_conf, ≤ 35p from swing_high | Momentum breakout above resistance |
+| 1 | **BO SHORT** below swing_low | Breakout | LIMIT | Not uptrend | RSI < 60 | ≥ breakout_conf, ≤ 35p from swing_low | Momentum breakdown below support |
+| 2 | **BO LONG** above swing_high | Breakout | LIMIT | Not downtrend | RSI > 40 | ≥ breakout_conf, ≤ 35p from swing_high | Momentum breakout above resistance |
 
-### Path 1 — MR SHORT (Market Reversal)
-
-```
-Trigger: Price is within 35p of the nearest swing_high
-RSI:    > 65 (overbought)
-Trend:  NOT in H1 uptrend (if price is trending up, stay out)
-Entry:  MARKET at Bid
-Logic:  Price reached resistance, RSI says overbought, trend isn't fighting us → sell immediately
-```
-
-The mean-reversion paths bet on price bouncing off established support/resistance. They enter at MARKET because the signal is time-sensitive — if RSI is overbought at resistance, waiting for a better price risks missing the reversal entirely.
-
-### Path 2 — BO SHORT (Breakout)
+### Path 1 — BO SHORT (Breakout)
 
 ```
 Trigger: Price broke ≥1.5p (EUR/GBP) or ≥5.0p (AUD/JPY) below nearest swing_low
 RSI:    < 60 (not oversold — room to fall further)
 Trend:  NOT in H1 uptrend
-Entry:  LIMIT at swing_low − spread_buffer
+Entry:  LIMIT at swing_low − buffer_pips
 Logic:  Support broke, momentum is down, RSI isn't exhausted → enter on retracement
 ```
 
-Breakout paths use LIMIT entry because they want to enter ON the swing level after a pullback, not chase price. The LIMIT only fills if price retraces back to the broken level — a natural quality filter that selects for genuine retests over runaway momentum.
+BO paths use LIMIT entry to enter ON the swing level after a pullback, not chase price. The LIMIT only fills if price retraces back to the broken level — a natural quality filter that selects for genuine retests over runaway momentum.
 
-### Path 3 — MR LONG
-
-```
-Trigger: Price is within 35p of the nearest swing_low
-RSI:    < 35 (oversold)
-Trend:  NOT in H1 downtrend
-Entry:  MARKET at Ask
-Logic:  Same as MR SHORT but in the opposite direction
-```
-
-### Path 4 — BO LONG (Breakout)
+### Path 2 — BO LONG (Breakout)
 
 ```
 Trigger: Price broke ≥1.5p (EUR/GBP) or ≥5.0p (AUD/JPY) above nearest swing_high
 RSI:    > 40 (not overbought)
 Trend:  NOT in H1 downtrend
-Entry:  LIMIT at swing_high + spread_buffer
+Entry:  LIMIT at swing_high + buffer_pips
 Logic:  Resistance broke, momentum is up, RSI isn't exhausted → enter on pullback
 ```
 
-### Priority Resolution
+### Removed: Mean Reversion Paths (v6.16)
 
-```
-1. Path 1 (MR SHORT) runs first — if it passes, signal = MR SHORT
-2. Path 2 (BO SHORT) runs — only overrides if dist_to_low_break < best_dist
-3. Path 3 (MR LONG) runs — only overrides if dist_to_low < best_dist
-4. Path 4 (BO LONG) runs — only overrides if dist_to_high_break < best_dist
-```
+MR SHORT (Path 1) and MR LONG (Path 3) were removed after investigation confirmed **0% WR** (0 wins, 3 losses, 1 open underwater). The common failure mode:
+1. H1 DI shows strong bullish trend (+DI 2-3x -DI)
+2. 6-bar filter classifies as neutral (2-3/6 above first close) — fails to identify uptrend
+3. MR_SHORT fires at swing_high with RSI > 65
+4. MARKET order fills at current bid (no LIMIT pullback)
+5. Immediate entry against strong trend → SL hit
 
-This means a MR SHORT and BO SHORT can fire simultaneously for different swing levels. The override check ensures the closest-level signal wins, regardless of path priority.
+See `docs/v615_INVESTIGATION_RESULTS.md` and `docs/v616_REMOVE_MR_SIGNALS.md` for full analysis.
 
 ---
 
@@ -320,7 +296,7 @@ SwingLow[i]  = Low[i]  < Low[i-1]  AND Low[i]  < Low[i+1]
 - Source: H1 OHLC data (5 days fetched per cycle)
 - Output: Boolean columns `IsSwingHigh`/`IsSwingLow` with price values
 
-### Nearest Swing (Used by All Signal Paths)
+### Nearest Swing (Used by Both BO Signal Paths)
 
 ```python
 get_nearest_swing(swing_type, current_price, lookback=20)
@@ -378,16 +354,16 @@ Buy LIMIT fills when:  market Bid ≤ swing_high + buffer − spread
 Sell LIMIT fills when: market Bid ≥ swing_low − buffer
 ```
 
-### MR → MARKET Entry
+### MR → MARKET Entry (Removed in v6.16)
+
+MR paths used MARKET entry and were **removed in v6.16** after investigation confirmed 0% WR against strong H1 DI trends. Now all entries are LIMIT at swing level. The historical MR entry behavior (kept for reference):
 
 ```
 MR LONG:  entry_price = offer.ask   (buy at Ask)
 MR SHORT: entry_price = offer.bid   (sell at Bid)
 ```
 
-### Why MR uses MARKET (and not LIMIT)
-
-Tested in the v7.0 analysis: MR-LIMIT (entering at swing level via LIMIT) lost **−1,520 pips** over the test period, while MR-MARKET lost **−465 pips**. A LIMIT entry for a reversal signal requires price to move back toward the rejection point, which paradoxically selects for *failed* reversals. MARKET entry catches the reversal immediately.
+For the removal rationale, see `docs/v616_REMOVE_MR_SIGNALS.md`.
 
 ### SL/TP Pricing
 
@@ -409,8 +385,8 @@ Every signal must pass every applicable gate. One failure = skip.
 |---|-------|-----------|-------|------------|---------|
 | 1 | **P1 Filter** | < 2 pips from nearest swing | Per-pair, per-cycle | All signals | Blocks ghost breakouts at incomplete bars |
 | 2 | **Spread Check** | > 6.0 pips (max_spread × 2) | Per-pair | All signals | Skips when liquidity is too low |
-| 3 | **Trend Filter** | ≥4/6 closes trending up = uptrend; ≤2/6 = downtrend | H1, 6-bar close comparison | MR/BO: blocks counter-trend | Prevents trading against established H1 direction |
-| 4 | **RSI Gates** | MR SHORT > 65, BO SHORT < 60, MR LONG < 35, BO LONG > 40 | Per-pair | Each path individually | Ensures entry at statistical extremes or momentum confirmation |
+| 3 | **Trend Filter** | ≥4/6 closes trending up = uptrend; ≤2/6 = downtrend | H1, 6-bar close comparison | BO: blocks counter-trend | Prevents trading against established H1 direction |
+| 4 | **RSI Gates** | BO SHORT < 60, BO LONG > 40 | Per-pair | Each path individually | Ensures entry with momentum confirmation (MR gates removed in v6.16) |
 | 5 | **Breakout Confirmation** | EUR/JPY ≥ 1.5p, GBP/JPY ≥ 1.5p, AUD/JPY ≥ 5.0p | Per-pair | BO signals only | Filters weak breakouts that don't clear the swing level decisively |
 | 6 | **Entry Distance** | ≤ 35 pips from swing level | Per-pair | BO signals only | Prevents entries at stale swing levels that are too far from price |
 | 7 | **Cooldown** | 30 minutes since last trade | Per-pair | All signals | Prevents over-trading after a loss or rapid-fire entries |
@@ -564,7 +540,7 @@ Set via Railway dashboard (not in code). No `.env` file in deployment.
 Each startup prints an immutable deployment fingerprint:
 
 ```
-VERSION: v6.13 - MR + Breakout
+VERSION: v6.16 - BO-Only (MR Removed)
 GIT_COMMIT: <sha>
 GIT_STATUS: CLEAN
 MD5: <first_8_chars>
@@ -577,7 +553,7 @@ This makes it impossible to confuse which version is running — critical for de
 
 ## 9. What We Learned (The Entry Analysis Journey)
 
-This section documents the multi-week analysis that validated the strategy and led to v6.13. Every claim is backed by scripts in the `scripts/` directory and results in `results/entry_analysis/`.
+This section documents the multi-week analysis that validated the strategy and led to v6.16. Every claim is backed by scripts in the `scripts/` directory and results in `results/entry_analysis/`.
 
 ### Phase 1: Realizing the Problem Wasn't Where We Thought
 
@@ -799,6 +775,10 @@ railway status        # Check all services
 | `docs/COMPLETE_STRATEGY_DOCUMENTATION.md` | **This document** |
 | `docs/entry_level_analysis_findings.md` | One-page findings summary |
 | `docs/v613_REMOVE_DI_FILTER.md` | v6.13 change documentation |
+| `docs/v615_ENTRY_OFFSET_OPTIMIZATION.md` | v6.15 per-pair offset optimization |
+| `docs/v615_HYPOTHESIS_CODEX.md` | v6.15 hypothesis codex (guided v6.16) |
+| `docs/v615_INVESTIGATION_RESULTS.md` | v6.15 5-hypothesis investigation |
+| `docs/v616_REMOVE_MR_SIGNALS.md` | v6.16 MR removal implementation plan |
 | `docs/v612_BO_MIDBAR_SIGNAL.md` | v6.12 change documentation |
 | `docs/v610_LIMIT_SPREAD_BUFFER.md` | v6.10 change documentation |
 | `scripts/reanalyze_with_limit.py` | LIMIT entry simulation (60 days) |

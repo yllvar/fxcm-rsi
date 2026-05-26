@@ -77,7 +77,7 @@ MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
 ADX_STRONG_TREND = 40  # Trend following when ADX > 40
 ADX_RANGE = 25  # RSI reversal when ADX < 25
 
-MEAN_REVERSION_THRESHOLD = 35.0  # Mean-reversion within 35 pips of swing level
+MEAN_REVERSION_THRESHOLD = 35.0  # Max BO entry distance from swing level (pips) — formerly MR threshold
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
 PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
@@ -1265,7 +1265,7 @@ class RSILiveTrader:
             logger.info(f"  {pair}.breakout_conf_pips: {cfg.get('breakout_conf_pips', BREAKOUT_CONFIRMATION_PIPS)}")
         logger.info(f"  BREAKOUT_CONFIRMATION_PIPS (default): {BREAKOUT_CONFIRMATION_PIPS}")
         logger.info(f"  LEVEL_COOLDOWN_HOURS: {LEVEL_COOLDOWN_HOURS}")
-        logger.info(f"  MEAN_REVERSION_THRESHOLD: {MEAN_REVERSION_THRESHOLD}")
+        logger.info(f"  MEAN_REVERSION_THRESHOLD (max BO distance): {MEAN_REVERSION_THRESHOLD}")
         logger.info(f"  ADX_STRONG_TREND: {ADX_STRONG_TREND}")
         logger.info(f"  ADX_RANGE: {ADX_RANGE}")
         logger.info("="*60)

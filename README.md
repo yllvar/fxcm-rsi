@@ -1,6 +1,6 @@
 # ForexConnect Forex Trading Bot
 
-**Version 6.13** — Automated FXCM paper trading bot using a hybrid mean-reversion + breakout strategy on JPY crosses.
+**Version 6.16** — Automated FXCM paper trading bot using a breakout-only strategy on JPY crosses. MR signal paths removed (0% WR).
 
 ## Quick Start
 
@@ -17,21 +17,19 @@ Requires FXCM demo credentials in `.env` or environment variables (see `.env.exa
 
 All trading logic lives in one file: **`live_trading_production.py`** (~1,400 lines). This is the single source of truth deployed to Railway.
 
-### Signal Logic (4 Paths, Priority Order)
+### Signal Logic (2 Breakout-Only Paths)
 
-| Priority | Signal | Entry | Condition |
-|----------|--------|-------|-----------|
-| 1 | **MR SHORT** at swing_high | MARKET | RSI > 65, not in uptrend |
-| 2 | **BO SHORT** below swing_low | LIMIT | RSI > 40, breakdown confirmed (≥ breakout_conf), not in uptrend |
-| 3 | **MR LONG** at swing_low | MARKET | RSI < 35, not in downtrend |
-| 4 | **BO LONG** above swing_high | LIMIT | RSI < 60, breakout confirmed (≥ breakout_conf), not in downtrend |
+| Signal | Entry | Condition |
+|--------|-------|-----------|
+| **BO SHORT** below swing_low | LIMIT | RSI < 60, breakdown confirmed (≥ breakout_conf), not in uptrend |
+| **BO LONG** above swing_high | LIMIT | RSI > 40, breakout confirmed (≥ breakout_conf), not in downtrend |
 
-**Hybrid approach:** Mean-reversion (MR) goes AGAINST the nearest swing level. Breakout (BO) goes WITH price beyond the most recent swing level.
+**Breakout-only approach:** Both signals enter WITH price beyond the most recent swing level via LIMIT order. MR paths (SHORT at swing_high, LONG at swing_low) were **removed in v6.16** — proven 0% WR against trend.
 
 ### Guards & Filters
 
 - **P1 filter:** Skips BO signals within 2 pips of the nearest swing (prevents ghost breakouts at incomplete bars)
-- **H1 trend filter:** 8-bar DI+/DI- check blocks counter-trend signals
+- **H1 trend filter:** 6-bar close-vs-first (≥4/6 closes above first = uptrend, ≤2/6 = downtrend)
 - **Bar dedup:** One signal per H1 bar per instrument
 - **Level exhaustion:** BO level marked exhausted for 4h after LIMIT placement (prevents refire)
 - **Correlation filter:** One trade per correlated pair group per cycle
@@ -45,13 +43,18 @@ All trading logic lives in one file: **`live_trading_production.py`** (~1,400 li
 - **No trailing stop** (removed in v6.9.5 — contradictory with 1:1 R:R)
 - Positions closed manually in `manage_positions()` when P/L reaches ±SL/TP
 
-### Spread Buffer for LIMIT Entries (v6.10)
+### Entry Offset Buffer (v6.15–v6.16)
 
-LIMIT entries are shifted toward the fill direction by half the current spread:
-- BO LONG (Buy LIMIT): `entry = swing_high + spread * 0.5`
-- BO SHORT (Sell LIMIT): `entry = swing_low - spread * 0.5`
-- Floor: 0.5 pips minimum buffer
-- Prevents missed fills when Ask/Bid spread blocks entry at exact swing level
+Each pair has a per-pair `buffer_pips` offset from the swing level (PAIRS_CONFIG):
+- **EUR/JPY:** -1.0p (entry 1p inside the range — validated +24% EV)
+- **GBP/JPY:** -1.0p (entry 1p inside the range — validated +53% EV)
+- **AUD/JPY:** +3.0p (entry 3p outside the level — validated +18% EV)
+
+Examples:
+- BO LONG: `entry = swing_high + buffer_pips * pip_mult` (negative buffer → entry below swing)
+- BO SHORT: `entry = swing_low - buffer_pips * pip_mult` (negative buffer → entry above swing)
+
+Fallback (if buffer_pips is None): `max(pip_mult * 0.5, spread * 0.5)`
 
 ## Current Parameters
 
@@ -64,7 +67,7 @@ LIMIT entries are shifted toward the fill direction by half the current spread:
 | GBP/JPY breakout_conf_pips | 1.5 | Close breakouts net positive |
 | AUD/JPY breakout_conf_pips | 5.0 | 2-5p zone loses -380p across all runs |
 | LEVEL_COOLDOWN_HOURS | 4 | Level exhaustion guard |
-| MEAN_REVERSION_THRESHOLD | 35 | Max distance for MR entry (pips) |
+| MEAN_REVERSION_THRESHOLD | 35 | Max distance for BO entry from swing (pips) |
 | PAIRS | EUR/JPY, GBP/JPY, AUD/JPY | JPY crosses only |
 | POSITION_SIZE | 100,000 units | 1 standard lot |
 
@@ -95,7 +98,7 @@ Each pair in `PAIRS_CONFIG` has:
 python -m pytest tests/ -v
 ```
 
-245 tests covering: swing detection, trend filter, 4 signal paths, P1 filter, priority routing, position management, risk controls (cooldown, max positions, spread), bar dedup, edge cases, negative tests, LIMIT lifecycle.
+245 tests covering: swing detection, trend filter, 2 BO signal paths, P1 filter, position management, risk controls (cooldown, max positions, spread), bar dedup, edge cases, negative tests, LIMIT lifecycle.
 
 ## Deployment
 
@@ -113,13 +116,15 @@ railway logs <deployment-id>
 
 ## Documentation Index
 
-- `docs/entry_level_analysis_findings.md` — One-page findings: LIMIT entry works (63-69% WR), H4 DI filter was the only problem
-- `docs/v613_REMOVE_DI_FILTER.md` — v6.13 change: H4 DI filter removed from BO paths
-- `docs/v612_BO_MIDBAR_SIGNAL.md` — v6.12: mid-bar signal change
-- `docs/v611_DI_DIRECTIONAL_BIAS.md` — v6.11 DI bias (SUPERSEDED — removed in v6.13)
-- `docs/v610_LIMIT_SPREAD_BUFFER.md` — v6.10 spread buffer
-- `docs/v70_ENTRY_DISTANCE_ANALYSIS.md` — Entry method & distance analysis
+- `docs/v615_INVESTIGATION_RESULTS.md` — 5-hypothesis investigation results (all MR data)
+- `docs/v615_HYPOTHESIS_CODEX.md` — Code analysis that guided v6.16 MR removal
+- `docs/v616_REMOVE_MR_SIGNALS.md` — v6.16 change: MR signal paths removed (0% WR)
+- `docs/v615_ENTRY_OFFSET_OPTIMIZATION.md` — v6.15: per-pair entry offset (-1.0p / +3.0p)
+- `docs/COMPLETE_STRATEGY_DOCUMENTATION.md` — Comprehensive strategy & API documentation
+- `docs/v613_REMOVE_DI_FILTER.md` — v6.13: H4 DI filter removed from BO paths
+- `docs/v70_ENTRY_DISTANCE_ANALYSIS.md` — Entry method & distance analysis (historical)
 - `docs/v71_M15_SWING_OPTIMIZATION.md` — M15 swing vs H1 comparison
+- `docs/live_dynamic_position_sizing_plan.md` — Position sizing plan for live account
 - `archive/version_docs/CHANGELOG.md` — Full version history (v2.0 → v6.13)
 - `archive/version_docs/AGENTS.md` — AI agent guidelines for this repo
 - `archive/version_docs/INDEX.md` — Full documentation index (historical)
@@ -130,6 +135,9 @@ railway logs <deployment-id>
 
 | Version | Date | Key Change |
 |---------|------|------------|
+| **6.16** | **May 26** | **Remove MR signal paths (0% WR against trend). BO-only with LIMIT entry.** |
+| **6.15** | **May 26** | **Per-pair entry offset (EUR/JPY -1.0p, GBP/JPY -1.0p, AUD/JPY +3.0p)** |
+| **6.14** | **(plan)** | **Remove Mean Reversion signals (planned but superseded by v6.16)** |
 | **6.13** | **May 24** | **Remove H4 DI filter (proven to drop WR from 66%→33%, entry analysis)** |
 | **6.12** | **May 23** | **Remove minute-50 gate — BO fires mid-bar** |
 | 6.11 | May 23 | H4 DI directional bias for BO signals (REMOVED in 6.13) |
