@@ -10,7 +10,7 @@
 
 ## 1. Strategy Identity
 
-A single-file Python bot that trades three JPY crosses on H1 data using two breakout-only signal paths. Both paths enter via LIMIT order at swing levels. All trades use fixed 20-pip SL and TP (1:1 R:R). The bot runs 24/7 on Railway with Docker.
+A single-file Python bot that trades four JPY pairs (EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY) on H1 data using two breakout-only signal paths. Both paths enter via LIMIT order at swing levels. All trades use fixed 20-pip SL and TP (1:1 R:R). The bot runs 24/7 on Railway with Docker.
 
 The strategy was built iteratively over two months through data-driven backtesting, live paper trading, and systematic hypothesis testing. MR signal paths (mean-reversion at swing levels via MARKET order) were proven to have 0% WR against strong DI trends and were **removed in v6.16**. The current version (v6.18) uses pure breakout with LIMIT entry and grid-search-optimized per-pair parameters.
 
@@ -248,10 +248,10 @@ All signals are evaluated in `get_adaptive_signal()`. Both paths are independent
 ### Path 1 — BO SHORT (Breakout)
 
 ```
-Trigger: Price broke ≥1.5p (EUR/GBP), ≥5.0p (AUD/JPY), or ≥7.0p (USD/JPY) below nearest swing_low
+Trigger: Price broke ≥5.0p (EUR/GBP), ≥7.0p (AUD/USD) below nearest swing_low
 RSI:    < 60 (not oversold — room to fall further)
 Trend:  NOT in H1 uptrend
-Entry:  LIMIT at swing_low − buffer_pips
+Entry:  LIMIT at swing_low − buffer_pips (buf=-3.0p → entry above swing for shorts)
 Logic:  Support broke, momentum is down, RSI isn't exhausted → enter on retracement
 ```
 
@@ -260,10 +260,10 @@ BO paths use LIMIT entry to enter ON the swing level after a pullback, not chase
 ### Path 2 — BO LONG (Breakout)
 
 ```
-Trigger: Price broke ≥1.5p (EUR/GBP), ≥5.0p (AUD/JPY), or ≥7.0p (USD/JPY) above nearest swing_high
+Trigger: Price broke ≥5.0p (EUR/GBP), ≥7.0p (AUD/USD) above nearest swing_high
 RSI:    > 40 (not overbought)
 Trend:  NOT in H1 downtrend
-Entry:  LIMIT at swing_high + buffer_pips
+Entry:  LIMIT at swing_high + buffer_pips (buf=-3.0p → entry below swing for longs)
 Logic:  Resistance broke, momentum is up, RSI isn't exhausted → enter on pullback
 ```
 
@@ -386,7 +386,7 @@ Every signal must pass every applicable gate. One failure = skip.
 | 1 | **P1 Filter** | < 2 pips from nearest swing | Per-pair, per-cycle | All signals | Blocks ghost breakouts at incomplete bars |
 | 2 | **Spread Check** | > 6.0 pips (max_spread × 2) | Per-pair | All signals | Skips when liquidity is too low |
 | 3 | **Trend Filter** | ≥4/6 closes trending up = uptrend; ≤2/6 = downtrend | H1, 6-bar close comparison | BO: blocks counter-trend | Prevents trading against established H1 direction |
-| 4 | **RSI Gates** | BO SHORT < 60, BO LONG > 40 | Per-pair | Each path individually | Ensures entry with momentum confirmation (MR gates removed in v6.16) |
+| 4 | **RSI Gates** | BO SHORT < 60, BO LONG > 40 | Per-pair | Each path individually | Ensures entry with momentum confirmation |
 | 5 | **Breakout Confirmation** | EUR/JPY ≥ 5.0p, GBP/JPY ≥ 5.0p, AUD/JPY ≥ 7.0p, USD/JPY ≥ 7.0p | Per-pair | BO signals only | Filters weak breakouts that don't clear the swing level decisively |
 | 6 | **Entry Distance** | ≤ 35 pips from swing level | Per-pair | BO signals only | Prevents entries at stale swing levels that are too far from price |
 | 7 | **Cooldown** | 30 minutes since last trade | Per-pair | All signals | Prevents over-trading after a loss or rapid-fire entries |
@@ -448,7 +448,7 @@ ATR-based SL was tested in v5.4 and rejected in v6.0. ATR-based SL has a profit 
 
 ### Max Positions
 
-- **Global:** 3 concurrent positions max
+- **Global:** 4 concurrent positions max
 - **Per-pair:** 1 position max
 - **Correlation:** 1 trade per check cycle across all pairs
 
@@ -462,7 +462,7 @@ START
 ├── 1. CONNECT TO FXCM
 │   ├── login(user_id, password, url, connection)
 │   └── sanity checks:
-│       ├── [CHECK 1] All 3 pairs fetch offers
+│       ├── [CHECK 1] All 4 pairs fetch offers
 │       ├── [CHECK 2] Test signal on EUR/JPY
 │       └── [CHECK 3] Log all config values
 │
@@ -473,7 +473,7 @@ START
 └── 3. MAIN LOOP (every 10 seconds)
     │
     ├── check_signals()
-    │   ├── Max positions check (3 max)
+    │   ├── Max positions check (4 max)
     │   ├── Cancel stale LIMITs (> 2h)
     │   ├── For each pair in PAIRS:
     │   │   ├── Correlation filter (1 trade/cycle)
@@ -697,21 +697,18 @@ The H4 DI filter was the only code change made. Every other hypothesis (M15 swin
 | P1 filter (danger zone) | < 2 pips from swing | Blocks ghost breakouts |
 | Spread check | > 6.0 pips | max_spread × 2 |
 | Trend filter bars | 6 H1 closes | ≥4 = uptrend, ≤2 = downtrend |
-| RSI — MR SHORT | > 65 | Overbought |
 | RSI — BO SHORT | < 60 | Not oversold |
-| RSI — MR LONG | < 35 | Oversold |
 | RSI — BO LONG | > 40 | Not overbought |
 | Breakout conf — EUR/JPY | ≥ 5.0 pips | Grid search optimized (v6.18) |
 | Breakout conf — GBP/JPY | ≥ 5.0 pips | Grid search optimized (v6.18) |
 | Breakout conf — AUD/JPY | ≥ 7.0 pips | Grid search optimized (v6.18) |
 | Breakout conf — USD/JPY | ≥ 7.0 pips | H1 analysis (v6.17), grid search confirmed |
-| Breakout conf — GBP/JPY | ≥ 1.5 pips | |
-| Breakout conf — AUD/JPY | ≥ 5.0 pips | Data-driven higher threshold |
+| Buffer pips — all pairs | -3.0 pips | Grid search optimized (v6.18) |
 | Entry distance | ≤ 35 pips | From swing level |
 | Cooldown | 30 minutes | Per-pair |
 | Level exhaustion | 4 hours | ±1.5p tolerance |
 | Pending LIMIT guard | < 2 hours old | Cancel if older |
-| Max positions | 3 global, 1 per pair | |
+| Max positions | 4 global, 1 per pair | |
 | Bar dedup | 1 per H1 bar | `{instrument}_{YYYY-MM-DD HH:00}` |
 
 ---
@@ -777,7 +774,73 @@ railway status        # Check all services
 
 ---
 
-## 14. File Map
+## 14. Backtest Framework (v6.18)
+
+The `backtest/` directory was built in v6.18 for systematic parameter optimization and validation. It is entirely separate from the live bot — no changes to `live_trading_production.py` were required to add it.
+
+### Architecture
+
+```
+backtest/
+├── engine/
+│   ├── data_loader.py          # CSV loading, H1 OHLC enrichment (RSI, ATR, ADX, DI, swings)
+│   ├── signal_adapter.py       # Mirrors live bot's get_adaptive_signal() exactly
+│   ├── order_simulator.py      # Event-driven LIMIT fill model (spread-aware)
+│   ├── portfolio.py            # Correlation filter, max positions, level exhaustion, cooldowns
+│   ├── metrics.py              # WR, PF, EV, Sharpe, Sortino, Calmar, maxDD
+│   └── backtest_runner.py      # Preset configs, per-pair/portfolio runs
+├── optimization/
+│   ├── grid_search.py          # Brute-force conf×buf sweeps with caching
+│   └── random_search.py        # Full parameter space exploration
+├── visualization/
+│   └── charts.py               # Equity curves, comparison bars, radar, parameter surfaces
+└── analysis/
+    ├── portfolio_comparison.py  # Multi-config portfolio ranking
+    └── walk_forward.py          # Rolling window stability validation
+```
+
+### Key Design Decisions
+
+1. **Event-driven on H1 bars (not tick-perfect):** Processes each H1 bar sequentially with the state of knowledge at that time. Overnight gaps handled by checking the proportion of the next bar that exceeded SL/TP before the open gap took price past it (partial fill penalties).
+
+2. **Signal logic duplicated (not imported):** `signal_adapter.py` independently implements `get_adaptive_signal()` to match the live bot's behavior exactly. This prevents backtest changes from accidentally breaking the live bot.
+
+3. **Cached enrichment:** Grid search computes RSI/ATR/ADX/DI/swings once per pair per date range (30s total for 4yr). All parameter sweeps reuse this enriched data — full grid (3yr, 4 pairs, 35 combos × 4 pairs) completes in ~7 min.
+
+4. **Spread realism:** Order fill uses a configurable spread (default 2.0 pips). LIMITs fill when Bid crosses the swing level adjusted for spread × buffer — same logic as the FXCM API.
+
+### What It Found
+
+**Grid Search (3yr H1, 4 pairs):**
+- Every pair benefits from **wider breakout_conf** (EUR/JPY 1.5→5.0: +10pp WR, GBP/JPY 1.5→5.0: +3pp, AUD/JPY 5.0→7.0: +11pp, USD/JPY 7.0→10.0: +20pp)
+- Every pair benefits from **negative buffer** (buf=-3.0p best across all pairs; AUD/JPY +3.0→-3.0: +17pp WR)
+- Optimal EUR/GBP share conf=5.0p (same volatility profile); AUD/USD share conf=7.0p
+
+**Portfolio Comparison (4yr, 5 configs):**
+1. **Medium Upgrade** → 67.0% WR, 2.03 PF, 2.3% max DD **(Chosen)**
+2. Aggressive → 69.4% WR, 2.27 PF, 2.0% max DD (but fewer trades, lower Sharpe)
+3. Conservative → 62.6% WR, 1.67 PF, 3.5% max DD
+4. Buffer Fix → 60.5% WR, 1.53 PF, 4.3% max DD
+5. v6.17 Current → 59.4% WR, 1.46 PF, 3.6% max DD
+
+**Walk-Forward (8 windows × 4 pairs × 3 configs = 96 runs):**
+- Medium Upgrade: **97%** stability (31/32 pair-windows stable)
+- OOS WR exceeds IS WR in most windows (anti-overfitting)
+- Every window's OOS WR > 50%
+
+### Running Backtest Commands
+
+```bash
+python backtest/engine/backtest_runner.py          # Portfolio comparison
+python backtest/optimization/grid_search.py        # Grid search per pair
+python backtest/optimization/random_search.py      # Random parameter search
+python backtest/analysis/walk_forward.py           # Walk-forward validation
+python backtest/analysis/portfolio_comparison.py   # Config ranking
+```
+
+---
+
+## 15. File Map
 
 | File | Purpose |
 |------|---------|
@@ -794,7 +857,10 @@ railway status        # Check all services
 | `docs/v616_REMOVE_MR_SIGNALS.md` | v6.16 MR removal implementation plan |
 | `docs/v612_BO_MIDBAR_SIGNAL.md` | v6.12 change documentation |
 | `docs/v610_LIMIT_SPREAD_BUFFER.md` | v6.10 change documentation |
-| `backtest/` | v6.18 backtest framework (grid search, walk-forward, portfolio analysis) |
+| `backtest/engine/` | Backtest engine: data_loader, signal_adapter, order_simulator, portfolio, metrics, backtest_runner |
+| `backtest/optimization/` | Grid search + random search parameter optimization |
+| `backtest/visualization/` | Chart generation: equity curves, comparison bars, radar, parameter surfaces |
+| `backtest/analysis/` | Portfolio comparison + walk-forward validation |
 | `scripts/reanalyze_with_limit.py` | LIMIT entry simulation (60 days) |
 | `scripts/analyze_entry_levels.py` | Phase A/B/D analysis |
 | `scripts/investigate_retest_window.py` | Retest window × depth sweep |

@@ -1,6 +1,8 @@
 # ForexConnect Forex Trading Bot
 
-**Version 6.16** — Automated FXCM paper trading bot using a breakout-only strategy on JPY crosses. MR signal paths removed (0% WR).
+**Version 6.18 — Medium Upgrade** — Automated FXCM paper trading bot on 4 JPY pairs (EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY). Pure breakout with LIMIT entry, per-pair parameters optimized via 4-year grid search and validated with walk-forward analysis (97% stability).
+
+**Portfolio backtest (4yr, H1):** 67.0% WR, 2.03 PF, 2.3% max drawdown, 658 trades.
 
 ## Quick Start
 
@@ -15,82 +17,79 @@ Requires FXCM demo credentials in `.env` or environment variables (see `.env.exa
 
 ### Single Deployment File
 
-All trading logic lives in one file: **`live_trading_production.py`** (~1,400 lines). This is the single source of truth deployed to Railway.
+All trading logic lives in one file: **`live_trading_production.py`** (~1,370 lines). This is the single source of truth deployed to Railway.
 
 ### Signal Logic (2 Breakout-Only Paths)
 
 | Signal | Entry | Condition |
 |--------|-------|-----------|
-| **BO SHORT** below swing_low | LIMIT | RSI < 60, breakdown confirmed (≥ breakout_conf), not in uptrend |
-| **BO LONG** above swing_high | LIMIT | RSI > 40, breakout confirmed (≥ breakout_conf), not in downtrend |
+| **BO SHORT** below swing_low | LIMIT | RSI < 60, breakdown confirmed (≥ conf), not in uptrend |
+| **BO LONG** above swing_high | LIMIT | RSI > 40, breakout confirmed (≥ conf), not in downtrend |
 
-**Breakout-only approach:** Both signals enter WITH price beyond the most recent swing level via LIMIT order. MR paths (SHORT at swing_high, LONG at swing_low) were **removed in v6.16** — proven 0% WR against trend.
+**Breakout-only approach:** Both signals enter WITH price beyond the most recent swing level via LIMIT order. MR paths were **removed in v6.16** — proven 0% WR against trend.
+
+**v6.18 Medium Upgrade:** Grid search over 4 years of H1 data optimized every pair's breakout_conf and buffer_pips. All pairs now use **buf=-3.0p** (entry 3 pips inside the range). EUR/GBP use **conf=5.0p**, AUD/USD use **conf=7.0p**. The single biggest improvement: AUD/JPY buffer reversed from +3.0p to -3.0p, gaining +17pp WR.
 
 ### Guards & Filters
 
-- **P1 filter:** Skips BO signals within 2 pips of the nearest swing (prevents ghost breakouts at incomplete bars)
+- **P1 filter:** Skips BO signals within 2 pips of the nearest swing
 - **H1 trend filter:** 6-bar close-vs-first (≥4/6 closes above first = uptrend, ≤2/6 = downtrend)
 - **Bar dedup:** One signal per H1 bar per instrument
-- **Level exhaustion:** BO level marked exhausted for 4h after LIMIT placement (prevents refire)
-- **Correlation filter:** One trade per correlated pair group per cycle
-- **Max positions:** 3 total, 1 per pair
-- **H4 DI filter (REMOVED v6.13):** Previously gated BO direction by H4 DI+ vs DI- (proven to harm WR, removed after 60-day LIMIT entry analysis)
+- **Level exhaustion:** BO level marked exhausted for 4h after LIMIT placement
+- **Correlation filter:** One trade per cycle across all 4 correlated JPY pairs
+- **Max positions:** 4 total, 1 per pair
+- **Spread check:** > 6.0 pips → skip (3x max_spread)
 
 ### Position Management
 
-- **Fixed SL:** 20 pips (MIN_SL_PIPS)
-- **Fixed TP:** 20 pips (TP_PISTS)
-- **No trailing stop** (removed in v6.9.5 — contradictory with 1:1 R:R)
+- **Fixed SL:** 20 pips
+- **Fixed TP:** 20 pips (1:1 R:R)
+- **No trailing stop** (removed in v6.9.5)
 - Positions closed manually in `manage_positions()` when P/L reaches ±SL/TP
 
-### Entry Offset Buffer (v6.15–v6.16)
+### Per-Pair Parameters (v6.18)
 
-Each pair has a per-pair `buffer_pips` offset from the swing level (PAIRS_CONFIG):
-- **EUR/JPY:** -1.0p (entry 1p inside the range — validated +24% EV)
-- **GBP/JPY:** -1.0p (entry 1p inside the range — validated +53% EV)
-- **AUD/JPY:** +3.0p (entry 3p outside the level — validated +18% EV)
+| Pair | breakout_conf_pips | buffer_pips |
+|------|:------------------:|:-----------:|
+| EUR/JPY | 5.0p | -3.0p |
+| GBP/JPY | 5.0p | -3.0p |
+| AUD/JPY | 7.0p | -3.0p |
+| USD/JPY | 7.0p | -3.0p |
 
-Examples:
-- BO LONG: `entry = swing_high + buffer_pips * pip_mult` (negative buffer → entry below swing)
-- BO SHORT: `entry = swing_low - buffer_pips * pip_mult` (negative buffer → entry above swing)
-
-Fallback (if buffer_pips is None): `max(pip_mult * 0.5, spread * 0.5)`
-
-## Current Parameters
-
-| Parameter | Value | Notes |
-|-----------|-------|-------|
-| MIN_SL_PIPS | 20 | Fixed SL (1:1 with TP) |
-| TP_PIPS | 20 | Fixed TP |
-| BREAKOUT_CONFIRMATION_PIPS | 1.5 (default) | Per-pair in PAIRS_CONFIG |
-| EUR/JPY breakout_conf_pips | 1.5 | Close breakouts net positive |
-| GBP/JPY breakout_conf_pips | 1.5 | Close breakouts net positive |
-| AUD/JPY breakout_conf_pips | 5.0 | 2-5p zone loses -380p across all runs |
-| LEVEL_COOLDOWN_HOURS | 4 | Level exhaustion guard |
-| MEAN_REVERSION_THRESHOLD | 35 | Max distance for BO entry from swing (pips) |
-| PAIRS | EUR/JPY, GBP/JPY, AUD/JPY | JPY crosses only |
-| POSITION_SIZE | 100,000 units | 1 standard lot |
-
-## Pair Configuration
-
-Each pair in `PAIRS_CONFIG` has:
-- `pip_mult`: 0.01 (JPY pairs)
-- `max_spread`: 3.0 pips (max allowed spread)
-- `breakout_conf_pips`: Per-pair minimum breakout distance (EUR/JPY 1.5, GBP/JPY 1.5, AUD/JPY 5.0)
+**Buffer meaning:** Negative buffer = entry inside the range (below swing_high for longs, above swing_low for shorts). Positive buffer = entry outside the level (above swing_high for longs, below swing_low for shorts).
 
 ## Key Files
 
 | File | Purpose |
 |------|---------|
 | `live_trading_production.py` | **Single deployment file** — all trading logic |
+| `backtest/engine/` | Event-driven backtest engine (data_loader, signal_adapter, order_simulator, portfolio, metrics) |
+| `backtest/optimization/` | Grid search + random search for parameter optimization |
+| `backtest/analysis/` | Portfolio comparison + walk-forward validation |
+| `backtest/visualization/` | Chart generation (equity curves, parameter surfaces, radar) |
 | `tests/` | Unit test suite (245 tests) |
-| `scripts/optimize_breakout_distance.py` | Data-driven per-pair threshold optimization |
-| `scripts/diagnose_failed_bo_trades.py` | Reconstruct signal conditions at entry time |
-| `scripts/check_current_state.py` | Check open positions and account state |
-| `.env.example` | Environment variable template |
-| `archive/version_docs/` | Historical version documentation (56 files) |
-| `results/` | Backtest result JSON files |
-| `data/` | Historical FX data (CSV) |
+| `scripts/` | Analysis scripts (entry levels, breakout distance, diagnostics) |
+| `docs/COMPLETE_STRATEGY_DOCUMENTATION.md` | Comprehensive strategy & API documentation (90 pages) |
+| `docs/v618_MEDIUM_UPGRADE.md` | v6.18 change documentation (grid search, walk-forward) |
+| `data/` | Historical FX data (4 pairs, 100K H1 rows each) |
+| `results/` | Backtest and analysis JSON results |
+
+## Backtest Framework (v6.18)
+
+The `backtest/` directory is a standalone event-driven backtesting system built for parameter optimization:
+
+```bash
+python backtest/engine/backtest_runner.py          # Portfolio comparison (5 configs)
+python backtest/optimization/grid_search.py        # Grid search per pair
+python backtest/analysis/walk_forward.py           # Walk-forward validation
+python backtest/analysis/portfolio_comparison.py   # Config ranking
+python backtest/visualization/charts.py            # Chart generation
+```
+
+**Key findings:**
+- Grid search over 3yr H1 data (35 conf×buf combos × 4 pairs): every pair benefits from wider conf and negative buffer
+- Portfolio comparison (4yr, 5 configs): Medium Upgrade ranked #1 on risk-adjusted returns
+- Walk-forward (8 windows × 4 pairs × 3 configs): **97% stability** — OOS WR exceeds IS WR in most windows
 
 ## Testing
 
@@ -102,52 +101,37 @@ python -m pytest tests/ -v
 
 ## Deployment
 
-Deployed to Railway via GitHub auto-deploy from `yllvar/fxcm-rsi`. Push to `main` triggers build:
+Deployed to Railway from `yllvar/fxcm-rsi`. Push to `main` or `railway up` from local:
 
 ```bash
-git push origin main
-```
-
-Check status:
-```bash
+railway up
 railway status
-railway logs <deployment-id>
+railway logs
 ```
 
-## Documentation Index
+## Documentation
 
-- `docs/v615_INVESTIGATION_RESULTS.md` — 5-hypothesis investigation results (all MR data)
-- `docs/v615_HYPOTHESIS_CODEX.md` — Code analysis that guided v6.16 MR removal
-- `docs/v616_REMOVE_MR_SIGNALS.md` — v6.16 change: MR signal paths removed (0% WR)
-- `docs/v615_ENTRY_OFFSET_OPTIMIZATION.md` — v6.15: per-pair entry offset (-1.0p / +3.0p)
-- `docs/COMPLETE_STRATEGY_DOCUMENTATION.md` — Comprehensive strategy & API documentation
-- `docs/v613_REMOVE_DI_FILTER.md` — v6.13: H4 DI filter removed from BO paths
-- `docs/v70_ENTRY_DISTANCE_ANALYSIS.md` — Entry method & distance analysis (historical)
-- `docs/v71_M15_SWING_OPTIMIZATION.md` — M15 swing vs H1 comparison
-- `docs/live_dynamic_position_sizing_plan.md` — Position sizing plan for live account
-- `archive/version_docs/CHANGELOG.md` — Full version history (v2.0 → v6.13)
-- `archive/version_docs/AGENTS.md` — AI agent guidelines for this repo
-- `archive/version_docs/INDEX.md` — Full documentation index (historical)
-- `tests/README.md` — Test suite documentation
-- `data/README.md` — Historical data documentation
+- `docs/COMPLETE_STRATEGY_DOCUMENTATION.md` — Comprehensive strategy, API, and backtest docs
+- `docs/v618_MEDIUM_UPGRADE.md` — v6.18 Medium Upgrade change rationale
+- `docs/v616_REMOVE_MR_SIGNALS.md` — MR signal removal (0% WR against trend)
+- `docs/v615_INVESTIGATION_RESULTS.md` — 5-hypothesis investigation
+- `docs/v615_ENTRY_OFFSET_OPTIMIZATION.md` — Per-pair entry offset optimization
+- `docs/v613_REMOVE_DI_FILTER.md` — H4 DI filter removal (proven harmful)
+- `docs/v612_BO_MIDBAR_SIGNAL.md` — Mid-bar firing change
+- `docs/v610_LIMIT_SPREAD_BUFFER.md` — Spread-aware LIMIT buffer
+- `archive/version_docs/` — Full version history and interim docs
 
 ## Version History (Recent)
 
 | Version | Date | Key Change |
 |---------|------|------------|
-| **6.16** | **May 26** | **Remove MR signal paths (0% WR against trend). BO-only with LIMIT entry.** |
-| **6.15** | **May 26** | **Per-pair entry offset (EUR/JPY -1.0p, GBP/JPY -1.0p, AUD/JPY +3.0p)** |
-| **6.14** | **(plan)** | **Remove Mean Reversion signals (planned but superseded by v6.16)** |
-| **6.13** | **May 24** | **Remove H4 DI filter (proven to drop WR from 66%→33%, entry analysis)** |
-| **6.12** | **May 23** | **Remove minute-50 gate — BO fires mid-bar** |
-| 6.11 | May 23 | H4 DI directional bias for BO signals (REMOVED in 6.13) |
-| 6.10 | May 22 | Spread-aware LIMIT buffer (half-spread shift toward fill) |
-| 6.9.6 | May 22 | Per-pair breakout_conf (EUR 1.5, GBP 1.5, AUD 5.0) |
-| 6.9.5 | May 21 | Remove trailing stop, SL 25→20 |
-| 6.9.4 | May 21 | Min breakout distance (1.5p) + level exhaustion guard (4h) |
-| 6.9.3 | May 21 | Server-side trailing stop via EDIT_ORDER (REMOVED in 6.9.5) |
-| 6.9.2 | May 21 | LIMIT lifecycle fix (no premature cancels) |
-| 6.9.1 | May 20 | Double LIMIT fix v2 (safety net) |
-| 6.9.0 | May 20 | Double LIMIT fix (cancel stale before new) |
-| 6.8.0 | May 20 | LIMIT entry for breakout signals |
-| 6.7.0 | May 19 | P1 filter, H1 trend, RSI gates |
+| **6.18** | **May 27** | **Medium Upgrade: grid-optimized per-pair params (EUR/GBP conf=5.0, AUD/USD conf=7.0, all buf=-3.0). Backtest framework built. Portfolio: 67% WR, 2.03 PF, 2.3% DD.** |
+| **6.17** | May 26 | Add USD/JPY as 4th instrument (conf=7.0p, buf=-1.0p). MAX_OPEN_POSITIONS 3→4. |
+| **6.16** | May 26 | Remove MR signal paths (0% WR against trend). Pure BO with LIMIT. |
+| **6.15** | May 26 | Per-pair entry offset (EUR -1.0, GBP -1.0, AUD +3.0) |
+| **6.13** | May 24 | Remove H4 DI filter (proven to drop WR) |
+| **6.12** | May 23 | Remove minute-50 gate — BO fires mid-bar |
+| **6.10** | May 22 | Spread-aware LIMIT buffer (half-spread) |
+| **6.9.6** | May 22 | Per-pair breakout_conf |
+| **6.9.5** | May 21 | Remove trailing stop, SL 25→20 |
+| **6.8.0** | May 20 | LIMIT entry for breakout signals |
