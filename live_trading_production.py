@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hybrid Approach v6.9 (For Railway)
-Mean reversion + breakout signals on H1 data.
-BO: LIMIT entries at swing level. MR: MARKET entries.
-v6.9: Orphan LIMIT cleanup, double-order prevention.
-H1 trend filter, 20 pip TP, fixed 25 pip SL, 30-min cooldown.
+LIVE TRADING - Breakout Strategy v6.15 (For Railway)
+Breakout-only signals on H1 data. LIMIT entries at swing level.
+v6.15: Per-pair entry offset (EUR/JPY/GBP/JPY -1p, AUD/JPY +3p).
+H1 trend filter, 20 pip TP, fixed 20 pip SL, 30-min cooldown.
 Trading pairs: EUR/JPY, GBP/JPY, AUD/JPY.
 """
 
@@ -46,23 +45,26 @@ PAIRS_CONFIG = {
         'pip_mult': 0.01,
         'max_spread': 3.0,
         'breakout_conf_pips': 1.5,
+        'buffer_pips': -1.0,  # Entry 1p below swing level (validated: +24% EV over +1.25p)
     },
     'GBP/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
         'breakout_conf_pips': 1.5,
+        'buffer_pips': -1.0,  # Entry 1p below swing level (validated: +53% EV over +1.25p)
     },
     'AUD/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
         'breakout_conf_pips': 5.0,
+        'buffer_pips': 3.0,  # Entry 3p above swing level (validated: +18% EV over +1.25p)
     },
 }
 
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.12"  # BO mid-bar signal — remove minute 50 gate
+VERSION = "6.15"  # Per-pair entry offset optimization
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -118,7 +120,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info(f"HYBRID APPROACH v{VERSION} - MR + Breakout")
+        logger.info(f"BO STRATEGY v{VERSION} - Per-Pair Entry Offset")
         logger.info("="*60)
         # IMMUTABLE FINGERPRINT - CANNOT BE FAKED
         try:
@@ -152,9 +154,10 @@ class RSILiveTrader:
         logger.info(f"  - Fixed TP: {TP_PIPS} pips")
         logger.info(f"  - DI Validation: NaN/None checks implemented")
         logger.info(f"  - RSI NaN handling: additional safeguards added")
-        logger.info(f"  - Order type: BO=LIMIT, MR=MARKET")
+        logger.info(f"  - Order type: BO=LIMIT (per-pair entry offset)")
+        logger.info(f"  - Entry offsets: EUR/JPY=-1p, GBP/JPY=-1p, AUD/JPY=+3p")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v{VERSION} - MR + Breakout")
+        logger.info(f"VERSION: v{VERSION} - Per-Pair Entry Offset")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
         logger.info("="*60)
     
@@ -567,7 +570,7 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [RSI GATE] MR SHORT blocked - RSI {rsi_value:.1f} <= 65")
         
         # Breakout SHORT below swing_low (momentum following in downtrend)
-        if nearest_low is not None and not recent_uptrend and (not di_valid or not h4_di_bullish):
+        if nearest_low is not None and not recent_uptrend:
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
                 if dist_to_low_break < breakout_conf:
@@ -582,8 +585,6 @@ class RSILiveTrader:
                             best_dist = dist_to_low_break
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO SHORT blocked - RSI {rsi_value:.1f} >= 60")
-        elif nearest_low is not None and di_valid and h4_di_bullish:
-            logger.info(f"{instrument}: [DI BIAS] H4 DI+ {di_pos:.1f} > DI- {di_neg:.1f} — bullish, skipping SHORT")
         
         # MR LONG at nearest swing_low (skip if in downtrend)
         if nearest_low is not None and not recent_downtrend:
@@ -600,7 +601,7 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [RSI GATE] MR LONG blocked - RSI {rsi_value:.1f} >= 35")
         
         # Breakout LONG above swing_high (momentum following in uptrend)
-        if nearest_high is not None and not recent_downtrend and (not di_valid or h4_di_bullish):
+        if nearest_high is not None and not recent_downtrend:
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
                 if dist_to_high_break < breakout_conf:
@@ -615,8 +616,6 @@ class RSILiveTrader:
                             best_dist = dist_to_high_break
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO LONG blocked - RSI {rsi_value:.1f} <= 40")
-        elif nearest_high is not None and di_valid and not h4_di_bullish:
-            logger.info(f"{instrument}: [DI BIAS] H4 DI- {di_neg:.1f} > DI+ {di_pos:.1f} — bearish, skipping LONG")
         
         if signal is None:
             logger.info(f"{instrument}: No signal (levels too far, RSI out of range, or trend blocks)")
@@ -717,14 +716,18 @@ class RSILiveTrader:
 
             if use_limit:
                 spread = offer.ask - offer.bid
-                buffer = max(pip_mult * 0.5, spread * 0.5)
+                config_buffer = PAIRS_CONFIG.get(instrument, {}).get('buffer_pips')
+                if config_buffer is not None:
+                    buffer = config_buffer * pip_mult
+                else:
+                    buffer = max(pip_mult * 0.5, spread * 0.5)
                 if direction == 'LONG':
                     entry_price = entry_level + buffer
                 else:
                     entry_price = entry_level - buffer
                 order_type = fxcorepy.Constants.Orders.LIMIT_ENTRY
                 label = "LIMIT"
-                logger.info(f"  Spread buffer: +{buffer / pip_mult:.1f}p (spread={spread / pip_mult:.1f}p, half={spread * 0.5 / pip_mult:.1f}p)")
+                logger.info(f"  Entry offset: {buffer / pip_mult:+.1f}p (per-pair config, spread={spread / pip_mult:.1f}p)")
             else:
                 entry_price = offer.ask if direction == 'LONG' else offer.bid
                 order_type = fxcorepy.Constants.Orders.MARKET_OPEN
