@@ -1,10 +1,10 @@
 # ForexConnect Trading Bot — Complete Strategy Documentation
 
-**Version:** 6.16 (May 26, 2026)  
+**Version:** 6.18 (May 27, 2026)  
 **File:** `live_trading_production.py` (~1,372 lines, single deployment file)  
 **Platform:** Railway cloud (24/7 headless), FXCM Demo  
-**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY  
-**Strategy:** Breakout-only with LIMIT entry (MR paths removed in v6.16)
+**Pairs:** EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY  
+**Strategy:** Breakout-only with LIMIT entry (Medium Upgrade v6.18: EUR/GBP conf=5.0/buf=-3.0, AUD/USD conf=7.0/buf=-3.0)
 
 ---
 
@@ -12,7 +12,7 @@
 
 A single-file Python bot that trades three JPY crosses on H1 data using two breakout-only signal paths. Both paths enter via LIMIT order at swing levels. All trades use fixed 20-pip SL and TP (1:1 R:R). The bot runs 24/7 on Railway with Docker.
 
-The strategy was built iteratively over two months through data-driven backtesting, live paper trading, and systematic hypothesis testing. MR signal paths (mean-reversion at swing levels via MARKET order) were proven to have 0% WR against strong DI trends and were **removed in v6.16**. The current version (v6.16) is pure breakout with LIMIT entry.
+The strategy was built iteratively over two months through data-driven backtesting, live paper trading, and systematic hypothesis testing. MR signal paths (mean-reversion at swing levels via MARKET order) were proven to have 0% WR against strong DI trends and were **removed in v6.16**. The current version (v6.18) uses pure breakout with LIMIT entry and grid-search-optimized per-pair parameters.
 
 ---
 
@@ -248,7 +248,7 @@ All signals are evaluated in `get_adaptive_signal()`. Both paths are independent
 ### Path 1 — BO SHORT (Breakout)
 
 ```
-Trigger: Price broke ≥1.5p (EUR/GBP) or ≥5.0p (AUD/JPY) below nearest swing_low
+Trigger: Price broke ≥1.5p (EUR/GBP), ≥5.0p (AUD/JPY), or ≥7.0p (USD/JPY) below nearest swing_low
 RSI:    < 60 (not oversold — room to fall further)
 Trend:  NOT in H1 uptrend
 Entry:  LIMIT at swing_low − buffer_pips
@@ -260,7 +260,7 @@ BO paths use LIMIT entry to enter ON the swing level after a pullback, not chase
 ### Path 2 — BO LONG (Breakout)
 
 ```
-Trigger: Price broke ≥1.5p (EUR/GBP) or ≥5.0p (AUD/JPY) above nearest swing_high
+Trigger: Price broke ≥1.5p (EUR/GBP), ≥5.0p (AUD/JPY), or ≥7.0p (USD/JPY) above nearest swing_high
 RSI:    > 40 (not overbought)
 Trend:  NOT in H1 downtrend
 Entry:  LIMIT at swing_high + buffer_pips
@@ -387,13 +387,13 @@ Every signal must pass every applicable gate. One failure = skip.
 | 2 | **Spread Check** | > 6.0 pips (max_spread × 2) | Per-pair | All signals | Skips when liquidity is too low |
 | 3 | **Trend Filter** | ≥4/6 closes trending up = uptrend; ≤2/6 = downtrend | H1, 6-bar close comparison | BO: blocks counter-trend | Prevents trading against established H1 direction |
 | 4 | **RSI Gates** | BO SHORT < 60, BO LONG > 40 | Per-pair | Each path individually | Ensures entry with momentum confirmation (MR gates removed in v6.16) |
-| 5 | **Breakout Confirmation** | EUR/JPY ≥ 1.5p, GBP/JPY ≥ 1.5p, AUD/JPY ≥ 5.0p | Per-pair | BO signals only | Filters weak breakouts that don't clear the swing level decisively |
+| 5 | **Breakout Confirmation** | EUR/JPY ≥ 5.0p, GBP/JPY ≥ 5.0p, AUD/JPY ≥ 7.0p, USD/JPY ≥ 7.0p | Per-pair | BO signals only | Filters weak breakouts that don't clear the swing level decisively |
 | 6 | **Entry Distance** | ≤ 35 pips from swing level | Per-pair | BO signals only | Prevents entries at stale swing levels that are too far from price |
 | 7 | **Cooldown** | 30 minutes since last trade | Per-pair | All signals | Prevents over-trading after a loss or rapid-fire entries |
 | 8 | **Bar Dedup** | One signal per H1 bar (`YYYY-MM-DD HH:00`) | Per-pair | All signals | Prevents refire on the same bar after LIMIT gets cancelled |
 | 9 | **Level Exhaustion** | 4 hours, ±1.5p tolerance | Per-pair, per-level | BO signals only | Prevents re-entering the same broken level after a failed BO |
 | 10 | **Correlation Filter** | 1 trade per 10s cycle across all pairs | Global | All signals | Prevents correlated JPY pairs from opening simultaneously |
-| 11 | **Max Positions** | 3 total, 1 per pair | Global | All signals | Risk limit — never exceed 3 concurrent trades |
+| 11 | **Max Positions** | 4 total, 1 per pair | Global | All signals | Risk limit — never exceed 4 concurrent trades |
 | 12 | **Pending LIMIT Guard** | < 2 hours old | Per-pair | BO signals only | Prevents duplicate LIMITs for same instrument while one is active |
 | 13 | **DI Validity** | DI+ / DI- must not be NaN/zero | Per-pair | Regime logging | Ensures trend data is available for regime classification |
 
@@ -403,7 +403,16 @@ Every signal must pass every applicable gate. One failure = skip.
 
 **Trend Filter (6-Bar Close):** Compares each of the last 6 H1 closes to the first bar's close. If ≥4 of 6 are above, it's an uptrend (block SHORT). If ≤2 of 6 are above (= ≥4 below), it's a downtrend (block LONG). Exactly 3 = neutral (both directions allowed). This is more responsive than a moving average and avoids the lag inherent in MA-based filters.
 
-**Breakout Confirmation:** AUD/JPY requires 5.0p minimum breakout (vs 1.5p for EUR/JPY and GBP/JPY). This is data-driven: analysis of 539 signals over 86 days showed AUD/JPY breakouts at 2-5p lose −$160 consistently, while raising to 5.0p filters those out and retains the high-confidence deeper retests (10-20p) where AUD/JPY BO achieves 100% WR.
+**Breakout Confirmation:** Optimized via grid search over 4 years of H1 data (2019-2026):
+
+| Pair | Previous | New | Improvement |
+|------|----------|-----|-------------|
+| EUR/JPY | 1.5p | **5.0p** | +10.3pp WR (55.5% → 65.8%) |
+| GBP/JPY | 1.5p | **5.0p** | +2.6pp WR (61.2% → 63.8%) |
+| AUD/JPY | 5.0p | **7.0p** | +10.8pp WR (54.6% → 65.4%) |
+| USD/JPY | 7.0p | **7.0p** | Unchanged (H1 5yr analysis) |
+
+**Buffer Pips:** All pairs now use buf=-3.0p (entry 3 pips below swing level for LIMIT orders). This was the single most impactful parameter change — particularly for AUD/JPY which was reversed from +3.0p to -3.0p, gaining +17.2pp WR. Portfolio-level validation across 4 pairs, 4 years: 67.0% WR, 2.03 PF, 2.3% max drawdown. Walk-forward validation (8 windows × 4 pairs) confirmed 97% parameter stability with OOS WR exceeding IS WR across all windows.
 
 **Level Exhaustion:** After a BO LIMIT is placed at a specific swing level, that level is "exhausted" for 4 hours. This prevents re-entering the same broken level after a failed BO — if the breakout was real, price shouldn't come back to that level within 4 hours.
 
@@ -540,11 +549,11 @@ Set via Railway dashboard (not in code). No `.env` file in deployment.
 Each startup prints an immutable deployment fingerprint:
 
 ```
-VERSION: v6.16 - BO-Only (MR Removed)
+VERSION: v6.18 - Medium Upgrade (grid-optimized parameters)
 GIT_COMMIT: <sha>
 GIT_STATUS: CLEAN
 MD5: <first_8_chars>
-DEPLOY_UTC: 2026-05-24 14:15:00
+DEPLOY_UTC: 2026-05-27 14:00:00
 ```
 
 This makes it impossible to confuse which version is running — critical for debugging on a remote server where you can't inspect the filesystem.
@@ -666,7 +675,7 @@ The H4 DI filter was the only code change made. Every other hypothesis (M15 swin
 | `CHECK_INTERVAL` | 10 | 87 |
 | `SIGNAL_TIMEFRAME` | H1 | 84 |
 | `SIGNAL_DAYS` | 5 | 85 |
-| `MAX_OPEN_POSITIONS` | 3 | 86 |
+| `MAX_OPEN_POSITIONS` | 4 | 86 |
 | `POSITION_SIZE` | 100,000 | 88 |
 | `MAX_ERROR_RETRIES` | 5 | 90 |
 | `ADX_STRONG_TREND` | 40 | 91 |
@@ -674,11 +683,12 @@ The H4 DI filter was the only code change made. Every other hypothesis (M15 swin
 
 ### Per-Pair Configuration (PAIRS_CONFIG)
 
-| Pair | pip_mult | max_spread | breakout_conf_pips |
-|------|----------|------------|-------------------|
-| EUR/JPY | 0.01 | 3.0 | 1.5 |
-| GBP/JPY | 0.01 | 3.0 | 1.5 |
-| AUD/JPY | 0.01 | 3.0 | 5.0 |
+| Pair | pip_mult | max_spread | breakout_conf_pips | buffer_pips |
+|------|----------|------------|-------------------|-------------|
+| EUR/JPY | 0.01 | 3.0 | 5.0 | -3.0 |
+| GBP/JPY | 0.01 | 3.0 | 5.0 | -3.0 |
+| AUD/JPY | 0.01 | 3.0 | 7.0 | -3.0 |
+| USD/JPY | 0.01 | 3.0 | 7.0 | -3.0 |
 
 ### Guard Thresholds
 
@@ -691,7 +701,10 @@ The H4 DI filter was the only code change made. Every other hypothesis (M15 swin
 | RSI — BO SHORT | < 60 | Not oversold |
 | RSI — MR LONG | < 35 | Oversold |
 | RSI — BO LONG | > 40 | Not overbought |
-| Breakout conf — EUR/JPY | ≥ 1.5 pips | |
+| Breakout conf — EUR/JPY | ≥ 5.0 pips | Grid search optimized (v6.18) |
+| Breakout conf — GBP/JPY | ≥ 5.0 pips | Grid search optimized (v6.18) |
+| Breakout conf — AUD/JPY | ≥ 7.0 pips | Grid search optimized (v6.18) |
+| Breakout conf — USD/JPY | ≥ 7.0 pips | H1 analysis (v6.17), grid search confirmed |
 | Breakout conf — GBP/JPY | ≥ 1.5 pips | |
 | Breakout conf — AUD/JPY | ≥ 5.0 pips | Data-driven higher threshold |
 | Entry distance | ≤ 35 pips | From swing level |
@@ -781,6 +794,7 @@ railway status        # Check all services
 | `docs/v616_REMOVE_MR_SIGNALS.md` | v6.16 MR removal implementation plan |
 | `docs/v612_BO_MIDBAR_SIGNAL.md` | v6.12 change documentation |
 | `docs/v610_LIMIT_SPREAD_BUFFER.md` | v6.10 change documentation |
+| `backtest/` | v6.18 backtest framework (grid search, walk-forward, portfolio analysis) |
 | `scripts/reanalyze_with_limit.py` | LIMIT entry simulation (60 days) |
 | `scripts/analyze_entry_levels.py` | Phase A/B/D analysis |
 | `scripts/investigate_retest_window.py` | Retest window × depth sweep |

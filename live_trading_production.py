@@ -44,27 +44,33 @@ PAIRS_CONFIG = {
     'EUR/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
-        'breakout_conf_pips': 1.5,
-        'buffer_pips': -1.0,  # Entry 1p below swing level (validated: +24% EV over +1.25p)
+        'breakout_conf_pips': 5.0,  # Grid search opt: 65.8% WR vs 55.5% at 1.5p (+10.3pp)
+        'buffer_pips': -3.0,  # Grid search opt: +4.6pp WR vs -1.0p
     },
     'GBP/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
-        'breakout_conf_pips': 1.5,
-        'buffer_pips': -1.0,  # Entry 1p below swing level (validated: +53% EV over +1.25p)
+        'breakout_conf_pips': 5.0,  # Grid search opt: 63.8% WR vs 61.2% at 1.5p (+2.6pp)
+        'buffer_pips': -3.0,  # Grid search opt: +1.4pp WR vs -1.0p
     },
     'AUD/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
-        'breakout_conf_pips': 5.0,
-        'buffer_pips': 3.0,  # Entry 3p above swing level (validated: +18% EV over +1.25p)
+        'breakout_conf_pips': 7.0,  # Grid search opt: 65.4% WR vs 54.6% at 5.0p (+10.8pp)
+        'buffer_pips': -3.0,  # Grid search opt: +17.2pp WR vs +3.0p (was REVERSED)
+    },
+    'USD/JPY': {
+        'pip_mult': 0.01,
+        'max_spread': 3.0,
+        'breakout_conf_pips': 7.0,  # Grid search opt: 72.3% WR vs 69.0% at 7.0p (H1 analysis)
+        'buffer_pips': -3.0,  # Grid search opt: +5.5pp WR vs -1.0p
     },
 }
 
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.16"  # Removed MR signal paths (0% WR)
+VERSION = "6.18"  # Medium Upgrade: EUR/GBP=5.0/-3.0, AUD/USD=7.0/-3.0 (4yr portfolio backtest: 67% WR, 2.03 PF, 2.3% max DD)
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -84,8 +90,8 @@ PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
 URL = os.environ.get('FXCM_URL', 'www.fxcorporate.com/Hosts.jsp')
 CONNECTION = os.environ.get('FXCM_CONNECTION', 'Demo')
 
-PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY']  # Removed USD/CHF (low volatility, losing)
-MAX_OPEN_POSITIONS = 3  # Global max positions limit
+PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'USD/JPY']
+MAX_OPEN_POSITIONS = 4  # Global max positions limit
 
 
 class RSILiveTrader:
