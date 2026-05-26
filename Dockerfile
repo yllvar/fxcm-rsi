@@ -18,6 +18,9 @@ RUN pip install --no-cache-dir forexconnect || \
     pip install --no-cache-dir forexconnect==1.6.5 || \
     echo "WARNING: forexconnect not installed"
 
+# Force UTF-8 encoding to prevent UnicodeEncodeError in logs
+ENV PYTHONIOENCODING=utf-8
+
 # Copy the live trading script
 COPY live_trading_production.py .
 
