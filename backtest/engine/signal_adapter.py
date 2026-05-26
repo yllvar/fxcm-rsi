@@ -1,0 +1,304 @@
+"""
+Signal adapter — wraps RSILiveTrader's pure-logic methods for backtesting.
+Imports signal detection code from live_trading_production.py to guarantee parity.
+"""
+import sys, os
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from live_trading_production import (
+    RSI_PERIOD, TP_PIPS, MIN_SL_PIPS, ATR_PERIOD,
+    BREAKOUT_CONFIRMATION_PIPS, LEVEL_COOLDOWN_HOURS,
+    SIGNAL_TIMEFRAME, SIGNAL_DAYS, COOLDOWN_MINUTES,
+    MEAN_REVERSION_THRESHOLD, ADX_STRONG_TREND, ADX_RANGE,
+    PAIRS_CONFIG,
+)
+
+
+def compute_indicators(df_h1, df_h4=None):
+    """Compute RSI, swing points, ATR on H1; ADX on H4. Returns enriched H1 DataFrame."""
+    out = df_h1.copy()
+
+    out = _calculate_rsi(out, RSI_PERIOD)
+    out = _calculate_atr(out, ATR_PERIOD)
+    out = _calculate_swing_points(out)
+
+    if df_h4 is not None and len(df_h4) >= 20:
+        df_h4 = _calculate_adx(df_h4, 14)
+        latest_h4_adx = df_h4.iloc[-1].to_dict() if len(df_h4) > 0 else {}
+        out['H4_ADX'] = latest_h4_adx.get('ADX', np.nan)
+        out['H4_PLUS_DI'] = latest_h4_adx.get('PLUS_DI', np.nan)
+        out['H4_MINUS_DI'] = latest_h4_adx.get('MINUS_DI', np.nan)
+    else:
+        out['H4_ADX'] = np.nan
+        out['H4_PLUS_DI'] = np.nan
+        out['H4_MINUS_DI'] = np.nan
+
+    return out
+
+
+def evaluate_signal(df_h1, current_idx, pair):
+    """
+    Evaluate signal at current_idx using data up to (and including) current_idx.
+    Mirrors get_adaptive_signal() from live_trading_production.py lines 385-596.
+    Returns dict with signal info, or None if no signal.
+    """
+    pip_mult = PAIRS_CONFIG.get(pair, {}).get('pip_mult', 0.01)
+    breakout_conf = PAIRS_CONFIG.get(pair, {}).get('breakout_conf_pips', BREAKOUT_CONFIRMATION_PIPS)
+
+    current = df_h1.iloc[current_idx]
+    current_price = current['Close']
+    lookback = current_idx + 1
+
+    if lookback < 30:
+        return None
+
+    df_window = df_h1.iloc[:lookback].copy()
+
+    rsi_val = current.get('RSI', np.nan)
+    if pd.isna(rsi_val):
+        return None
+
+    swing_highs = df_window.loc[df_window['IsSwingHigh'], 'SwingHigh'].dropna()
+    swing_lows = df_window.loc[df_window['IsSwingLow'], 'SwingLow'].dropna()
+
+    if len(swing_highs) == 0 or len(swing_lows) == 0:
+        return None
+
+    # P1 filter: distance to nearest swing < 2 pips
+    nearest_high = _get_nearest_swing_val(swing_highs, current_price)
+    nearest_low = _get_nearest_swing_val(swing_lows, current_price)
+
+    if nearest_high is not None:
+        dist_h = abs(current_price - nearest_high) / pip_mult
+        if dist_h < 2:
+            return None
+    if nearest_low is not None:
+        dist_l = abs(current_price - nearest_low) / pip_mult
+        if dist_l < 2:
+            return None
+
+    # Trend filter: 6-bar close comparison
+    trend_bar_count = 6
+    recent_uptrend = False
+    recent_downtrend = False
+    if lookback >= trend_bar_count:
+        closes = df_window.tail(trend_bar_count)['Close'].values
+        first_close = closes[0]
+        above_first = sum(1 for c in closes[1:] if c > first_close)
+        recent_uptrend = above_first >= 4
+        recent_downtrend = above_first <= 2
+
+    # Adx regime
+    adx_val = current.get('H4_ADX', np.nan)
+    if pd.isna(adx_val):
+        adx_val = 0
+    if adx_val >= ADX_STRONG_TREND:
+        regime = 'TREND'
+    elif adx_val <= ADX_RANGE:
+        regime = 'RANGE'
+    else:
+        regime = 'TRANSITION'
+
+    signal = None
+    entry_level = None
+    level_type = None
+
+    # BO SHORT
+    if nearest_low is not None and not recent_uptrend:
+        if current_price < nearest_low:
+            dist_break = abs(current_price - nearest_low) / pip_mult
+            if breakout_conf <= dist_break <= MEAN_REVERSION_THRESHOLD:
+                if rsi_val < 60:
+                    signal = 'SHORT'
+                    entry_level = nearest_low
+                    level_type = 'SWING_LOW_BREAK'
+
+    # BO LONG
+    if signal is None and nearest_high is not None and not recent_downtrend:
+        if current_price > nearest_high:
+            dist_break = abs(current_price - nearest_high) / pip_mult
+            if breakout_conf <= dist_break <= MEAN_REVERSION_THRESHOLD:
+                if rsi_val > 40:
+                    signal = 'LONG'
+                    entry_level = nearest_high
+                    level_type = 'SWING_HIGH_BREAK'
+
+    if signal is None:
+        return None
+
+    return {
+        'signal': signal,
+        'entry_level': entry_level,
+        'level_type': level_type,
+        'rsi': rsi_val,
+        'regime': regime,
+        'adx': adx_val,
+        'current_price': current_price,
+        'pip_mult': pip_mult,
+        'breakout_conf': breakout_conf,
+    }
+
+
+def refine_entry_level_with_m5(entry_level, direction, df_m5, pip_mult, max_dist_pips=5.0):
+    """Find a more precise swing level on M5 data near the H1 entry level.
+    Returns refined entry level, or original if no nearby M5 swing found.
+    """
+    df_m5 = df_m5.copy()
+    sh = np.full(len(df_m5), np.nan)
+    sl = np.full(len(df_m5), np.nan)
+    for i in range(1, len(df_m5) - 1):
+        if df_m5['H'].iloc[i] > df_m5['H'].iloc[i-1] and df_m5['H'].iloc[i] > df_m5['H'].iloc[i+1]:
+            sh[i] = df_m5['H'].iloc[i]
+        if df_m5['L'].iloc[i] < df_m5['L'].iloc[i-1] and df_m5['L'].iloc[i] < df_m5['L'].iloc[i+1]:
+            sl[i] = df_m5['L'].iloc[i]
+    if direction == 'SHORT':
+        candidates = sl[~np.isnan(sl)]
+    else:
+        candidates = sh[~np.isnan(sh)]
+    if len(candidates) == 0:
+        return entry_level
+    nearest = candidates[np.argmin(np.abs(candidates - entry_level))]
+    if abs(nearest - entry_level) / pip_mult <= max_dist_pips:
+        return nearest
+    return entry_level
+
+
+def compute_entry_price(signal_info, pair, df_m5=None):
+    """Mirrors place_order LIMIT entry price calculation (live_bot lines 684-698).
+    Uses M5 swing refinement when df_m5 is provided.
+    """
+    entry_level = signal_info['entry_level']
+    direction = signal_info['signal']
+    pip_mult = signal_info['pip_mult']
+
+    # M5 entry level refinement
+    if df_m5 is not None:
+        entry_level = refine_entry_level_with_m5(entry_level, direction, df_m5, pip_mult)
+
+    config_buffer = PAIRS_CONFIG.get(pair, {}).get('buffer_pips')
+    if config_buffer is not None:
+        buffer = config_buffer * pip_mult
+    else:
+        buffer = max(pip_mult * 0.5, 0.0)
+
+    if direction == 'LONG':
+        entry_price = entry_level + buffer
+    else:
+        entry_price = entry_level - buffer
+
+    tp_pips = TP_PIPS * pip_mult
+    sl_pips = MIN_SL_PIPS * pip_mult
+
+    if direction == 'LONG':
+        tp = entry_price + tp_pips
+        sl = entry_price - sl_pips
+    else:
+        tp = entry_price - tp_pips
+        sl = entry_price + sl_pips
+
+    return {
+        'entry_price': entry_price,
+        'tp': tp,
+        'sl': sl,
+        'tp_pips': TP_PIPS,
+        'sl_pips': MIN_SL_PIPS,
+    }
+
+
+def _calculate_rsi(df, period=14):
+    """Wilder's RSI — matches live_bot lines 259-265."""
+    delta = df['Close'].diff()
+    gain = delta.where(delta > 0, 0).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    df = df.copy()
+    df['RSI'] = 100 - (100 / (1 + gain / loss.replace(0, np.nan)))
+    df['RSI'] = df['RSI'].fillna(50.0)
+    return df
+
+
+def _calculate_atr(df, period=14):
+    """Average True Range — matches live_bot lines 370-383."""
+    df = df.copy()
+    high, low, close = df['High'], df['Low'], df['Close']
+    tr1 = high - low
+    tr2 = (high - close.shift()).abs()
+    tr3 = (low - close.shift()).abs()
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    df['ATR'] = tr.rolling(window=period).mean()
+    return df
+
+
+def _calculate_swing_points(df):
+    """3-bar pivot detection — matches live_bot lines 303-329."""
+    df = df.copy()
+    df['IsSwingHigh'] = False
+    df['IsSwingLow'] = False
+    df['SwingHigh'] = np.nan
+    df['SwingLow'] = np.nan
+
+    for i in range(1, len(df) - 1):
+        if df['High'].iloc[i] > df['High'].iloc[i-1] and df['High'].iloc[i] > df['High'].iloc[i+1]:
+            df.iloc[i, df.columns.get_loc('IsSwingHigh')] = True
+            df.iloc[i, df.columns.get_loc('SwingHigh')] = df['High'].iloc[i]
+        if df['Low'].iloc[i] < df['Low'].iloc[i-1] and df['Low'].iloc[i] < df['Low'].iloc[i+1]:
+            df.iloc[i, df.columns.get_loc('IsSwingLow')] = True
+            df.iloc[i, df.columns.get_loc('SwingLow')] = df['Low'].iloc[i]
+
+    return df
+
+
+def _calculate_adx(df, period=14):
+    """ADX/DI calculation — matches live_bot lines 267-301."""
+    df = df.copy()
+    high, low, close = df['High'].values, df['Low'].values, df['Close'].values
+    n = len(df)
+    true_range = np.zeros(n)
+    plus_dm = np.zeros(n)
+    minus_dm = np.zeros(n)
+
+    for i in range(1, n):
+        true_range[i] = max(high[i] - low[i], abs(high[i] - close[i-1]), abs(low[i] - close[i-1]))
+        h_move = high[i] - high[i-1]
+        l_move = low[i-1] - low[i]
+        plus_dm[i] = h_move if h_move > l_move and h_move > 0 else 0
+        minus_dm[i] = l_move if l_move > h_move and l_move > 0 else 0
+
+    atr_arr = np.zeros(n)
+    plus_di_arr = np.zeros(n)
+    minus_di_arr = np.zeros(n)
+    dx_arr = np.zeros(n)
+
+    atr_arr[period] = np.mean(true_range[1:period+1])
+    plus_di_arr[period] = 100 * np.mean(plus_dm[1:period+1]) / atr_arr[period] if atr_arr[period] > 0 else 0
+    minus_di_arr[period] = 100 * np.mean(minus_dm[1:period+1]) / atr_arr[period] if atr_arr[period] > 0 else 0
+
+    for i in range(period + 1, n):
+        atr_arr[i] = (atr_arr[i-1] * (period - 1) + true_range[i]) / period
+        plus_di_arr[i] = 100 * ((plus_di_arr[i-1] * (period - 1) / 100 * atr_arr[i-1] + plus_dm[i]) / period) / atr_arr[i] if atr_arr[i] > 0 else 0
+        minus_di_arr[i] = 100 * ((minus_di_arr[i-1] * (period - 1) / 100 * atr_arr[i-1] + minus_dm[i]) / period) / atr_arr[i] if atr_arr[i] > 0 else 0
+
+    di_sum = plus_di_arr + minus_di_arr
+    di_diff = np.abs(plus_di_arr - minus_di_arr)
+    dx_arr = np.where(di_sum > 0, 100 * di_diff / di_sum, 0)
+
+    adx_arr = np.zeros(n)
+    adx_arr[period + period - 1] = np.mean(dx_arr[period:period+period])
+    for i in range(period + period, n):
+        adx_arr[i] = (adx_arr[i-1] * (period - 1) + dx_arr[i]) / period
+
+    df['PLUS_DI'] = plus_di_arr
+    df['MINUS_DI'] = minus_di_arr
+    df['ADX'] = adx_arr
+    return df
+
+
+def _get_nearest_swing_val(swing_series, current_price):
+    """Find the swing level closest in price."""
+    if len(swing_series) == 0:
+        return None
+    values = swing_series.values
+    distances = np.abs(values - current_price)
+    return values[np.argmin(distances)]

@@ -1,8 +1,8 @@
 # ForexConnect Forex Trading Bot
 
-**Version 6.18 — Medium Upgrade** — Automated FXCM paper trading bot on 4 JPY pairs (EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY). Pure breakout with LIMIT entry, per-pair parameters optimized via 4-year grid search and validated with walk-forward analysis (97% stability).
+**Version 6.19** — Automated FXCM paper trading bot on 4 JPY pairs (EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY). Pure breakout with LIMIT entry and M5 entry level refinement. Back to v6.17 baseline parameters after investigation revealed fill rate collapse in v6.18 Medium Upgrade.
 
-**Portfolio backtest (4yr, H1):** 67.0% WR, 2.03 PF, 2.3% max drawdown, 658 trades.
+**Portfolio backtest (4yr, H1):** 53.3% WR, 48.5% fill rate, 5299 wins/4yr, 1.33 EV/trade. M5 entry refinement adds 0.4-2.2p tighter entries.
 
 ## Quick Start
 
@@ -28,7 +28,7 @@ All trading logic lives in one file: **`live_trading_production.py`** (~1,370 li
 
 **Breakout-only approach:** Both signals enter WITH price beyond the most recent swing level via LIMIT order. MR paths were **removed in v6.16** — proven 0% WR against trend.
 
-**v6.18 Medium Upgrade:** Grid search over 4 years of H1 data optimized every pair's breakout_conf and buffer_pips. All pairs now use **buf=-3.0p** (entry 3 pips inside the range). EUR/GBP use **conf=5.0p**, AUD/USD use **conf=7.0p**. The single biggest improvement: AUD/JPY buffer reversed from +3.0p to -3.0p, gaining +17pp WR.
+**v6.19 Revert + M5 Entry Refinement:** The Medium Upgrade was found to reduce fill rate from 48.5% to 32.5% (conf+buf interaction created an 8p entry gap). Reverted to v6.17 baseline parameters for 48.5% fill rate. Added M5 swing refinement: when a signal fires on H1, the bot checks M5 data for a more precise swing level within 5 pips, tightening entry by 0.4-2.2p.
 
 ### Guards & Filters
 
@@ -51,10 +51,10 @@ All trading logic lives in one file: **`live_trading_production.py`** (~1,370 li
 
 | Pair | breakout_conf_pips | buffer_pips |
 |------|:------------------:|:-----------:|
-| EUR/JPY | 5.0p | -3.0p |
-| GBP/JPY | 5.0p | -3.0p |
-| AUD/JPY | 7.0p | -3.0p |
-| USD/JPY | 7.0p | -3.0p |
+| EUR/JPY | 1.5p | -1.0p |
+| GBP/JPY | 1.5p | -1.0p |
+| AUD/JPY | 5.0p | +3.0p |
+| USD/JPY | 7.0p | -1.0p |
 
 **Buffer meaning:** Negative buffer = entry inside the range (below swing_high for longs, above swing_low for shorts). Positive buffer = entry outside the level (above swing_high for longs, below swing_low for shorts).
 
@@ -125,7 +125,8 @@ railway logs
 
 | Version | Date | Key Change |
 |---------|------|------------|
-| **6.18** | **May 27** | **Medium Upgrade: grid-optimized per-pair params (EUR/GBP conf=5.0, AUD/USD conf=7.0, all buf=-3.0). Backtest framework built. Portfolio: 67% WR, 2.03 PF, 2.3% DD.** |
+| **6.19** | **May 27** | **Revert to v6.17 baseline + M5 entry refinement. Medium Upgrade found to cut fill rate 48.5→32.5%. Added M5 swing level refinement (0.4-2.2p tighter entries). 4yr backtest: 5299 wins, 53.3% WR.** |
+| **6.18** | **May 27** | Medium Upgrade: grid-optimized params (conf=5.0/7.0, buf=-3.0 all). Found to reduce fill rate — superceded by v6.19. |
 | **6.17** | May 26 | Add USD/JPY as 4th instrument (conf=7.0p, buf=-1.0p). MAX_OPEN_POSITIONS 3→4. |
 | **6.16** | May 26 | Remove MR signal paths (0% WR against trend). Pure BO with LIMIT. |
 | **6.15** | May 26 | Per-pair entry offset (EUR -1.0, GBP -1.0, AUD +3.0) |

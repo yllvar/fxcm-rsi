@@ -44,33 +44,33 @@ PAIRS_CONFIG = {
     'EUR/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
-        'breakout_conf_pips': 5.0,  # Grid search opt: 65.8% WR vs 55.5% at 1.5p (+10.3pp)
-        'buffer_pips': -3.0,  # Grid search opt: +4.6pp WR vs -1.0p
+        'breakout_conf_pips': 1.5,  # Baseline (v6.17): 51% fill rate, 5299 wins/4yr
+        'buffer_pips': -1.0,  # -1.0p offset: entry inside the range for better pricing
     },
     'GBP/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
-        'breakout_conf_pips': 5.0,  # Grid search opt: 63.8% WR vs 61.2% at 1.5p (+2.6pp)
-        'buffer_pips': -3.0,  # Grid search opt: +1.4pp WR vs -1.0p
+        'breakout_conf_pips': 1.5,  # Baseline (v6.17): same profile as EUR/JPY
+        'buffer_pips': -1.0,  # -1.0p offset
     },
     'AUD/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
-        'breakout_conf_pips': 7.0,  # Grid search opt: 65.4% WR vs 54.6% at 5.0p (+10.8pp)
-        'buffer_pips': -3.0,  # Grid search opt: +17.2pp WR vs +3.0p (was REVERSED)
+        'breakout_conf_pips': 5.0,  # Baseline (v6.17): higher conf needed for AUD/JPY
+        'buffer_pips': 3.0,  # +3.0p offset: 48% fill vs 29% at -3.0p (more total wins)
     },
     'USD/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
-        'breakout_conf_pips': 7.0,  # Grid search opt: 72.3% WR vs 69.0% at 7.0p (H1 analysis)
-        'buffer_pips': -3.0,  # Grid search opt: +5.5pp WR vs -1.0p
+        'breakout_conf_pips': 7.0,  # H1 analysis (5yr): 81.8% WR at 7.0p
+        'buffer_pips': -1.0,  # -1.0p offset
     },
 }
 
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.18"  # Medium Upgrade: EUR/GBP=5.0/-3.0, AUD/USD=7.0/-3.0 (4yr portfolio backtest: 67% WR, 2.03 PF, 2.3% max DD)
+VERSION = "6.19"  # v6.17 baseline revert + M5 entry level refinement (analysis: fill rate 48.5%, 53.3% WR, 5299 wins/4yr)
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -591,6 +591,25 @@ class RSILiveTrader:
             logger.info(f"{instrument}: No signal (levels too far, RSI out of range, or trend blocks)")
         
         if signal:
+            # M5 entry level refinement (v6.19): find a more precise swing level on M5 data
+            try:
+                df_m5 = self.get_historical_data(instrument, 'M5', days=1)
+                if df_m5 is not None and len(df_m5) >= 15:
+                    df_m5 = self.calculate_swing_points(df_m5)
+                    recent_m5 = df_m5.tail(36)  # Last 3 hours of M5
+                    if signal == 'SHORT':
+                        m5_candidates = recent_m5.loc[recent_m5['IsSwingLow'], 'SwingLow'].dropna()
+                    else:
+                        m5_candidates = recent_m5.loc[recent_m5['IsSwingHigh'], 'SwingHigh'].dropna()
+                    if len(m5_candidates) > 0:
+                        nearest = m5_candidates.iloc[np.argmin(np.abs(m5_candidates.values - entry_level))]
+                        if abs(nearest - entry_level) / pip_mult < 5.0:  # Within 5 pips
+                            old_level = entry_level
+                            entry_level = nearest
+                            logger.info(f"{instrument}: [M5 REFINE] Entry refined {old_level:.5f}→{entry_level:.5f}")
+            except Exception:
+                pass
+            
             logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f} rsi={rsi_value:.1f}")
         
         return signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips

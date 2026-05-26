@@ -1,10 +1,10 @@
 # ForexConnect Trading Bot — Complete Strategy Documentation
 
-**Version:** 6.18 (May 27, 2026)  
+**Version:** 6.19 (May 27, 2026)  
 **File:** `live_trading_production.py` (~1,372 lines, single deployment file)  
 **Platform:** Railway cloud (24/7 headless), FXCM Demo  
 **Pairs:** EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY  
-**Strategy:** Breakout-only with LIMIT entry (Medium Upgrade v6.18: EUR/GBP conf=5.0/buf=-3.0, AUD/USD conf=7.0/buf=-3.0)
+**Strategy:** Breakout-only with LIMIT entry + M5 entry level refinement (v6.19: v6.17 baseline reverted after fill rate investigation)
 
 ---
 
@@ -12,7 +12,7 @@
 
 A single-file Python bot that trades four JPY pairs (EUR/JPY, GBP/JPY, AUD/JPY, USD/JPY) on H1 data using two breakout-only signal paths. Both paths enter via LIMIT order at swing levels. All trades use fixed 20-pip SL and TP (1:1 R:R). The bot runs 24/7 on Railway with Docker.
 
-The strategy was built iteratively over two months through data-driven backtesting, live paper trading, and systematic hypothesis testing. MR signal paths (mean-reversion at swing levels via MARKET order) were proven to have 0% WR against strong DI trends and were **removed in v6.16**. The current version (v6.18) uses pure breakout with LIMIT entry and grid-search-optimized per-pair parameters.
+The strategy was built iteratively over two months through data-driven backtesting, live paper trading, and systematic hypothesis testing. MR signal paths (mean-reversion at swing levels via MARKET order) were proven to have 0% WR against strong DI trends and were **removed in v6.16**. The current version (v6.19) uses pure breakout with LIMIT entry, reverted to v6.17 baseline parameters (the "Medium Upgrade" v6.18 was found to reduce fill rate from 48.5% to 32.5%), with M5 swing level refinement for 0.4-2.2p tighter entries.
 
 ---
 
@@ -412,7 +412,9 @@ Every signal must pass every applicable gate. One failure = skip.
 | AUD/JPY | 5.0p | **7.0p** | +10.8pp WR (54.6% → 65.4%) |
 | USD/JPY | 7.0p | **7.0p** | Unchanged (H1 5yr analysis) |
 
-**Buffer Pips:** All pairs now use buf=-3.0p (entry 3 pips below swing level for LIMIT orders). This was the single most impactful parameter change — particularly for AUD/JPY which was reversed from +3.0p to -3.0p, gaining +17.2pp WR. Portfolio-level validation across 4 pairs, 4 years: 67.0% WR, 2.03 PF, 2.3% max drawdown. Walk-forward validation (8 windows × 4 pairs) confirmed 97% parameter stability with OOS WR exceeding IS WR across all windows.
+**Buffer Pips:** Each pair uses its v6.17 baseline buffer. The v6.18 "Medium Upgrade" (buf=-3.0 for all pairs) was found to halve the fill rate because conf+buf created an 8-pip entry gap. Fills require the LIMIT price (swing ± buf) to be touched by the market. With conf=5.0+buf=-3.0, a BO SHORT needs 5p breakdown + 8p retracement to fill = 13p round trip for a 20p strategy. Reverting to v6.17 baseline gives a 2.5-4.0p gap, restoring fill rates from 32.5% to 48.5%.
+
+**M5 Entry Level Refinement (v6.19):** When an H1 signal fires, the bot fetches 3 hours of M5 data and scans for M5 swing levels within 5 pips of the H1 swing level. If found, the M5 swing level replaces the H1 swing for LIMIT placement. M5 swings are 0.4-2.2 pips closer to the market (inside the H1 bar's range), giving tighter entries and higher fill probability. This runs only when a signal fires (not every cycle), so it adds minimal API overhead.
 
 **Level Exhaustion:** After a BO LIMIT is placed at a specific swing level, that level is "exhausted" for 4 hours. This prevents re-entering the same broken level after a failed BO — if the breakout was real, price shouldn't come back to that level within 4 hours.
 
@@ -549,11 +551,11 @@ Set via Railway dashboard (not in code). No `.env` file in deployment.
 Each startup prints an immutable deployment fingerprint:
 
 ```
-VERSION: v6.18 - Medium Upgrade (grid-optimized parameters)
+VERSION: v6.19 - v6.17 baseline + M5 entry refinement
 GIT_COMMIT: <sha>
 GIT_STATUS: CLEAN
 MD5: <first_8_chars>
-DEPLOY_UTC: 2026-05-27 14:00:00
+DEPLOY_UTC: 2026-05-27 18:00:00
 ```
 
 This makes it impossible to confuse which version is running — critical for debugging on a remote server where you can't inspect the filesystem.
@@ -685,10 +687,10 @@ The H4 DI filter was the only code change made. Every other hypothesis (M15 swin
 
 | Pair | pip_mult | max_spread | breakout_conf_pips | buffer_pips |
 |------|----------|------------|-------------------|-------------|
-| EUR/JPY | 0.01 | 3.0 | 5.0 | -3.0 |
-| GBP/JPY | 0.01 | 3.0 | 5.0 | -3.0 |
-| AUD/JPY | 0.01 | 3.0 | 7.0 | -3.0 |
-| USD/JPY | 0.01 | 3.0 | 7.0 | -3.0 |
+| EUR/JPY | 0.01 | 3.0 | 1.5 | -1.0 |
+| GBP/JPY | 0.01 | 3.0 | 1.5 | -1.0 |
+| AUD/JPY | 0.01 | 3.0 | 5.0 | +3.0 |
+| USD/JPY | 0.01 | 3.0 | 7.0 | -1.0 |
 
 ### Guard Thresholds
 
@@ -699,11 +701,14 @@ The H4 DI filter was the only code change made. Every other hypothesis (M15 swin
 | Trend filter bars | 6 H1 closes | ≥4 = uptrend, ≤2 = downtrend |
 | RSI — BO SHORT | < 60 | Not oversold |
 | RSI — BO LONG | > 40 | Not overbought |
-| Breakout conf — EUR/JPY | ≥ 5.0 pips | Grid search optimized (v6.18) |
-| Breakout conf — GBP/JPY | ≥ 5.0 pips | Grid search optimized (v6.18) |
-| Breakout conf — AUD/JPY | ≥ 7.0 pips | Grid search optimized (v6.18) |
-| Breakout conf — USD/JPY | ≥ 7.0 pips | H1 analysis (v6.17), grid search confirmed |
-| Buffer pips — all pairs | -3.0 pips | Grid search optimized (v6.18) |
+| Breakout conf — EUR/JPY | ≥ 1.5 pips | Baseline (v6.17) — 51% fill rate |
+| Breakout conf — GBP/JPY | ≥ 1.5 pips | Baseline (v6.17) — 54% fill rate |
+| Breakout conf — AUD/JPY | ≥ 5.0 pips | Baseline (v6.17) — 48% fill rate |
+| Breakout conf — USD/JPY | ≥ 7.0 pips | H1 analysis (5yr) — 31% fill rate |
+| Buffer — EUR/JPY | -1.0 pips | Baseline (v6.17) |
+| Buffer — GBP/JPY | -1.0 pips | Baseline (v6.17) |
+| Buffer — AUD/JPY | +3.0 pips | Baseline (v6.17) — higher fill rate |
+| Buffer — USD/JPY | -1.0 pips | Baseline (v6.17) |
 | Entry distance | ≤ 35 pips | From swing level |
 | Cooldown | 30 minutes | Per-pair |
 | Level exhaustion | 4 hours | ±1.5p tolerance |
