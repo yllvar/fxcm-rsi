@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Breakout Strategy v6.15 (For Railway)
+LIVE TRADING - Breakout Strategy v6.16 (For Railway)
 Breakout-only signals on H1 data. LIMIT entries at swing level.
-v6.15: Per-pair entry offset (EUR/JPY/GBP/JPY -1p, AUD/JPY +3p).
+v6.16: Removed MR signal paths (0% WR). BO-only signals.
 H1 trend filter, 20 pip TP, fixed 20 pip SL, 30-min cooldown.
 Trading pairs: EUR/JPY, GBP/JPY, AUD/JPY.
 """
@@ -64,7 +64,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.15"  # Per-pair entry offset optimization
+VERSION = "6.16"  # Removed MR signal paths (0% WR)
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -120,7 +120,7 @@ class RSILiveTrader:
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info(f"BO STRATEGY v{VERSION} - Per-Pair Entry Offset")
+        logger.info(f"BO-ONLY STRATEGY v{VERSION} - MR Paths Removed")
         logger.info("="*60)
         # IMMUTABLE FINGERPRINT - CANNOT BE FAKED
         try:
@@ -157,7 +157,7 @@ class RSILiveTrader:
         logger.info(f"  - Order type: BO=LIMIT (per-pair entry offset)")
         logger.info(f"  - Entry offsets: EUR/JPY=-1p, GBP/JPY=-1p, AUD/JPY=+3p")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"VERSION: v{VERSION} - Per-Pair Entry Offset")
+        logger.info(f"VERSION: v{VERSION} - BO-Only (MR Removed)")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
         logger.info("="*60)
     
@@ -378,16 +378,14 @@ class RSILiveTrader:
     
     def get_adaptive_signal(self, instrument, offer=None):
         """
-        Get signal based on HYBRID APPROACH (v6.7)
+        Get breakout-only signal (v6.16)
         
-        4 signal paths, checked in priority order:
-        1. MR SHORT at swing_high — RSI > 65
-        2. BO SHORT below swing_low — RSI < 60
-        3. MR LONG at swing_low — RSI < 35
-        4. BO LONG above swing_high — RSI > 40
+        2 BO signal paths (MR paths removed - 0% WR):
+        1. BO SHORT below swing_low — RSI < 60
+        2. BO LONG above swing_high — RSI > 40
         
         Trend filter: 6 H1 bars, close-vs-first (≥4 above = uptrend, ≤2 above = downtrend)
-        Entry: MARKET at bid (SHORT) or ask (LONG)
+        Entry: LIMIT at swing level (all signals)
         TP: 20 pips, SL: 25 pips fixed
         
         Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips)
@@ -526,7 +524,7 @@ class RSILiveTrader:
         entry_level = None
         level_type = None
         
-        # Check all 4 signal paths: MR SHORT, BO SHORT, MR LONG, BO LONG
+        # Check both BO signal paths (MR paths removed in v6.16)
         # Priority order below. First valid signal wins.
         # Uses get_nearest_swing for levels closer than get_recent_swing
         
@@ -555,20 +553,6 @@ class RSILiveTrader:
             recent_uptrend = False
             recent_downtrend = False
         
-        best_dist = 999
-        
-        # MR SHORT at nearest swing_high (skip if in uptrend)
-        if nearest_high is not None and not recent_uptrend:
-            dist_to_high = abs(current_price - nearest_high) / pip_mult
-            if dist_to_high <= MEAN_REVERSION_THRESHOLD:
-                if rsi_value > 65:
-                    signal = 'SHORT'
-                    entry_level = nearest_high
-                    level_type = 'SWING_HIGH_REJECTION'
-                    best_dist = dist_to_high
-                else:
-                    logger.info(f"{instrument}: [RSI GATE] MR SHORT blocked - RSI {rsi_value:.1f} <= 65")
-        
         # Breakout SHORT below swing_low (momentum following in downtrend)
         if nearest_low is not None and not recent_uptrend:
             if current_price < nearest_low:
@@ -577,28 +561,11 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [BREAKOUT] BO SHORT — breakdown only {dist_to_low_break:.1f}p (need ≥{breakout_conf}p for this pair)")
                 elif dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value < 60:
-                        is_better = signal is None or dist_to_low_break < best_dist
-                        if is_better:
-                            signal = 'SHORT'
-                            entry_level = nearest_low
-                            level_type = 'SWING_LOW_BREAK'
-                            best_dist = dist_to_low_break
+                        signal = 'SHORT'
+                        entry_level = nearest_low
+                        level_type = 'SWING_LOW_BREAK'
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO SHORT blocked - RSI {rsi_value:.1f} >= 60")
-        
-        # MR LONG at nearest swing_low (skip if in downtrend)
-        if nearest_low is not None and not recent_downtrend:
-            dist_to_low = abs(current_price - nearest_low) / pip_mult
-            if dist_to_low <= MEAN_REVERSION_THRESHOLD:
-                if rsi_value < 35:
-                    is_better = signal is None or dist_to_low < best_dist
-                    if is_better:
-                        signal = 'LONG'
-                        entry_level = nearest_low
-                        level_type = 'SWING_LOW_BOUNCE'
-                        best_dist = dist_to_low
-                else:
-                    logger.info(f"{instrument}: [RSI GATE] MR LONG blocked - RSI {rsi_value:.1f} >= 35")
         
         # Breakout LONG above swing_high (momentum following in uptrend)
         if nearest_high is not None and not recent_downtrend:
@@ -608,12 +575,9 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: [BREAKOUT] BO LONG — breakout only {dist_to_high_break:.1f}p (need ≥{breakout_conf}p for this pair)")
                 elif dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value > 40:
-                        is_better = signal is None or dist_to_high_break < best_dist
-                        if is_better:
-                            signal = 'LONG'
-                            entry_level = nearest_high
-                            level_type = 'SWING_HIGH_BREAK'
-                            best_dist = dist_to_high_break
+                        signal = 'LONG'
+                        entry_level = nearest_high
+                        level_type = 'SWING_HIGH_BREAK'
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO LONG blocked - RSI {rsi_value:.1f} <= 40")
         
@@ -621,7 +585,7 @@ class RSILiveTrader:
             logger.info(f"{instrument}: No signal (levels too far, RSI out of range, or trend blocks)")
         
         if signal:
-            logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f} dist={best_dist:.1f}p rsi={rsi_value:.1f}")
+            logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f} rsi={rsi_value:.1f}")
         
         return signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips
     
@@ -710,9 +674,8 @@ class RSILiveTrader:
             except Exception as e:
                 logger.warning(f"[SAFETY] Cleanup failed for {instrument}: {e} — proceeding anyway")
 
-            # BO → LIMIT at swing level, MR → MARKET at current price
-            is_bo = level_type in ('SWING_HIGH_BREAK', 'SWING_LOW_BREAK')
-            use_limit = is_bo and entry_level is not None
+            # All entries are LIMIT at swing level (MR paths removed in v6.16)
+            use_limit = entry_level is not None
 
             if use_limit:
                 spread = offer.ask - offer.bid

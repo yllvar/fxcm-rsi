@@ -1,5 +1,13 @@
 # v6.11 — H4 DI Directional Preference for BO Signals
 
+> **⚠️ REMOVED in v6.13 (May 24, 2026)**
+>
+> A 60-day LIMIT entry simulation proved the H4 DI filter actively harms win rate
+> across all three pairs. See [`docs/entry_level_analysis_findings.md`](entry_level_analysis_findings.md)
+> and [`docs/v613_REMOVE_DI_FILTER.md`](v613_REMOVE_DI_FILTER.md) for the full analysis.
+>
+> This document is kept for historical reference only.
+
 ## Problem
 
 Two BO SHORTs fired today and both lost (~16p and ~17p each). Both had the same pattern: H4 DI+ > DI- (bullish bias), but the trend filter (H1 6× consecutive close) was NEUTRAL in both cases. The SHORT signals fired against a weakly bullish higher timeframe without any filter to block them.

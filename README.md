@@ -1,6 +1,6 @@
 # ForexConnect Forex Trading Bot
 
-**Version 6.10** — Automated FXCM paper trading bot using a hybrid mean-reversion + breakout strategy on JPY crosses.
+**Version 6.13** — Automated FXCM paper trading bot using a hybrid mean-reversion + breakout strategy on JPY crosses.
 
 ## Quick Start
 
@@ -36,6 +36,7 @@ All trading logic lives in one file: **`live_trading_production.py`** (~1,400 li
 - **Level exhaustion:** BO level marked exhausted for 4h after LIMIT placement (prevents refire)
 - **Correlation filter:** One trade per correlated pair group per cycle
 - **Max positions:** 3 total, 1 per pair
+- **H4 DI filter (REMOVED v6.13):** Previously gated BO direction by H4 DI+ vs DI- (proven to harm WR, removed after 60-day LIMIT entry analysis)
 
 ### Position Management
 
@@ -112,10 +113,15 @@ railway logs <deployment-id>
 
 ## Documentation Index
 
-- `archive/version_docs/CHANGELOG.md` — Full version history (v2.2 → v6.9.6)
-- `archive/version_docs/AGENTS.md` — AI agent guidelines for this repo
+- `docs/entry_level_analysis_findings.md` — One-page findings: LIMIT entry works (63-69% WR), H4 DI filter was the only problem
+- `docs/v613_REMOVE_DI_FILTER.md` — v6.13 change: H4 DI filter removed from BO paths
+- `docs/v612_BO_MIDBAR_SIGNAL.md` — v6.12: mid-bar signal change
+- `docs/v611_DI_DIRECTIONAL_BIAS.md` — v6.11 DI bias (SUPERSEDED — removed in v6.13)
+- `docs/v610_LIMIT_SPREAD_BUFFER.md` — v6.10 spread buffer
 - `docs/v70_ENTRY_DISTANCE_ANALYSIS.md` — Entry method & distance analysis
-- `docs/ENTRY_DISTANCE_BACKTEST_PLAN.md` — Backtest plan for MR_THRESHOLD
+- `docs/v71_M15_SWING_OPTIMIZATION.md` — M15 swing vs H1 comparison
+- `archive/version_docs/CHANGELOG.md` — Full version history (v2.0 → v6.13)
+- `archive/version_docs/AGENTS.md` — AI agent guidelines for this repo
 - `archive/version_docs/INDEX.md` — Full documentation index (historical)
 - `tests/README.md` — Test suite documentation
 - `data/README.md` — Historical data documentation
@@ -124,7 +130,10 @@ railway logs <deployment-id>
 
 | Version | Date | Key Change |
 |---------|------|------------|
-| **6.10** | **May 22** | **Spread-aware LIMIT buffer (half-spread shift toward fill)** |
+| **6.13** | **May 24** | **Remove H4 DI filter (proven to drop WR from 66%→33%, entry analysis)** |
+| **6.12** | **May 23** | **Remove minute-50 gate — BO fires mid-bar** |
+| 6.11 | May 23 | H4 DI directional bias for BO signals (REMOVED in 6.13) |
+| 6.10 | May 22 | Spread-aware LIMIT buffer (half-spread shift toward fill) |
 | 6.9.6 | May 22 | Per-pair breakout_conf (EUR 1.5, GBP 1.5, AUD 5.0) |
 | 6.9.5 | May 21 | Remove trailing stop, SL 25→20 |
 | 6.9.4 | May 21 | Min breakout distance (1.5p) + level exhaustion guard (4h) |

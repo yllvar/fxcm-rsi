@@ -2,6 +2,130 @@
 
 All notable changes to the live trading system will be documented in this file.
 
+## [6.13] - 2026-05-24 - Remove H4 DI Filter (Proven to Harm WR)
+
+### Changed
+- Removed H4 DI+ vs DI- directional gate from BO SHORT and BO LONG paths
+- BO SHORT no longer blocked when DI+ > DI- (bullish bias)
+- BO LONG no longer blocked when DI- > DI+ (bearish bias)
+- DI computation kept for regime logging (no longer gates any trades)
+
+### Why
+A 60-day LIMIT entry simulation (matching production parameters across EUR/JPY, GBP/JPY, AUD/JPY) proved:
+
+1. **H1 swings + LIMIT entry** already gives 63-69% WR at +4.0 to +6.5p EV — the strategy works
+2. **H4 DI filter drops WR from 42.1% to 32.9%** (V7.2 simulation, MARKET entry baseline)
+3. **M15 swings** produce lower WR (49-59%) than H1 (63-69%) — no change needed
+4. All other hypotheses (ATR volatility, retest depth) rejected — marginal benefits not worth complexity
+
+### Files Changed
+- `live_trading_production.py`: Two `elif` blocks removed, two conditions simplified, version bumped to v6.13
+- `docs/entry_level_analysis_findings.md`: One-page findings document
+- `docs/v613_REMOVE_DI_FILTER.md`: Version-specific documentation
+
+### Safety mechanisms preserved
+- H1 trend filter: 8-bar DI check blocks counter-trend signals
+- P1 filter: 2-pip buffer from nearest swing
+- Bar-key dedup, correlation filter, cooldown, level exhaustion
+- RSI gates: MR 35/65, BO/CT 40/60
+- LIMIT entry with spread buffer (v6.10)
+
+### Rejected Alternatives (All Tested)
+| Alternative | LIMIT WR | Decision |
+|------------|----------|----------|
+| M15 swings | 49-59% | Worse than H1 63-69% |
+| ATR volatility filter | Marginal EV | Not worth complexity |
+| Retest depth filter | +5-10% WR at 50% cost | Not worth frequency loss |
+
+---
+
+## [6.12] - 2026-05-23 - BO Mid-Bar Signal (Remove Minute-50 Gate)
+
+### Changed
+- Removed the `minute >= 50` bar-close delay for BO signals
+- BO LIMITs now fire as soon as breakout crosses swing level — capturing intra-bar pullbacks
+- One code change: deleted 5 lines (minute check block), added 1 comment
+
+### Safety mechanisms preserved
+- Bar-key dedup: one signal per H1 bar per pair
+- Correlation filter: one trade per 10s cycle
+- Cooldown: 30 min between trades on same pair
+- Level exhaustion: 4h block on same BO level
+- All indicators (swing, RSI, ADX, DI) still from completed bars
+
+### Why
+The minute >= 50 gate prevented BO LIMITs from being placed until the H1 bar was mostly closed. By then, the intra-bar pullback to the swing level had already happened and the optimal entry was gone.
+
+---
+
+## [6.11] - 2026-05-23 - H4 DI Directional Bias for BO Signals
+
+### Added
+- H4 DI+ vs DI- comparison as a soft directional preference for BO signals
+- BO SHORT blocked when H4 DI+ > DI- (bullish bias)
+- BO LONG blocked when H4 DI- > DI+ (bearish bias)
+- `h4_di_bullish` flag computed after ADX calculation in `get_adaptive_signal()`
+
+### Fixed
+- Two losing BO SHORTs (EUR/JPY -16p, AUD/JPY -17p) would have been blocked
+- Both fired against H4 bullish bias (DI+ > DI-) with NEUTRAL H1 trend
+
+### Notes
+- This is NOT a trend gate — no ADX threshold required
+- Defaults to `h4_di_bullish=False` when DI data is incomplete (safe fail)
+
+---
+
+## [6.10] - 2026-05-22 — Spread-Aware LIMIT Entry Buffer
+
+### Added
+- LIMIT entries shift toward fill direction by `max(pip × 0.5, spread × 0.5)`
+- Buy LIMIT: `entry_price = entry_level + buffer` (raise entry, less pullback needed)
+- Sell LIMIT: `entry_price = entry_level - buffer` (lower entry, less bounce needed)
+- Floor at 0.5p to prevent pointless micro-buffering on tight spreads
+
+### Problem Solved
+LIMIT entries at exact swing level often don't fill because the Ask (not Bid) must reach the price for Buy LIMITs. With 2.5-3.0 pip spreads, the Ask stays 2-3 pips above swing level even when the Bid touches it.
+
+Real case: GBP/JPY Buy LIMIT at 213.491 never filled despite Bid pulling close; with buffer (1.5p) it would fill when Bid reaches 213.477.
+
+### What it does NOT touch
+- Signal logic, PAIRS_CONFIG, RSI gates, exhaustion guard, SL/TP calculation (derived from entry_price)
+
+---
+
+## [6.9.6] - 2026-05-22 — Per-Pair Breakout Distance
+
+### Added
+- BREAKOUT_CONFIRMATION_PIPS moved from global constant to per-pair in PAIRS_CONFIG
+- EUR/JPY: 1.5p, GBP/JPY: 1.5p, AUD/JPY: 5.0p
+- Driven by `scripts/optimize_breakout_distance.py` (4 backtest runs, 2,742 BO trades)
+- AUD/JPY: 2-5p zone loses -380p consistently; 5.0p threshold gains +450-475p
+
+---
+
+## [6.9.5] - 2026-05-22 — Remove Trailing Stop, SL 25→20
+
+### Changed
+- Trailing stop (EDIT_ORDER TGT=15/SL=5) removed entirely
+- Contradictory with 25p SL / 20p TP — trailing killed trades 3p from TP
+- MIN_SL_PIPS reduced from 25 to 20 (1:1 risk/reward with TP=20)
+- 8 trailing test scripts archived to `archive/trailing_experiments/`
+
+---
+
+## [6.9.4] - 2026-05-22 — Defensive BO Distance + Level Exhaustion Guard
+
+### Added
+- Minimum breakout distance: BO entries require price ≥ BREAKOUT_CONFIRMATION_PIPS (1.5p) past swing level
+- Level exhaustion guard: BO level marked exhausted for LEVEL_COOLDOWN_HOURS (4h) after LIMIT_ENTRY placement
+- `scripts/diagnose_failed_bo_trades.py` created
+
+### Fixed
+- 3 failed BO LONG trades diagnosed (all had <1p breakout distance)
+
+---
+
 ## [5.10.5] - 2026-05-04 - NEAREST SWING FIX - Mean-reversion uses nearest swing, not most recent
 
 ### Fixed
@@ -914,35 +1038,30 @@ RSI_OVERBOUGHT = 70  # For range mode
 
 ## Version History
 
-### Version 6.10 (Current) — Spread-Aware LIMIT Entry Buffer
-- LIMIT entries now shift toward fill direction by half the current spread
-- Formula: `entry_price = entry_level ± max(pip_mult * 0.5, spread * 0.5)`
-- Prevents missed fills when Ask (not Bid) must reach a Buy LIMIT (and vice versa for Sell)
-- Real case: GBP/JPY Buy LIMIT at 213.491 never filled despite Bid pulling close; with buffer it would fill when Bid reaches 213.477 instead of 213.462
-- SL/TP auto-adjust (derived from entry_price), no signal logic changes
-- `scripts/check_pending_order.py`: diagnostic tool for pending order investigation
+### Version 6.13 (Current) — Remove H4 DI Filter
+- H4 DI directional gate removed from BO SHORT and BO LONG paths
+- Proven harmful via 60-day LIMIT entry simulation (WR drops from 66%→33%)
+- Strategy baseline confirmed: H1 + LIMIT gives 63-69% WR at +4.0 to +6.5p EV
+- `docs/v613_REMOVE_DI_FILTER.md`: full documentation
+- `docs/entry_level_analysis_findings.md`: one-page findings summary
+
+### Version 6.12 — BO Mid-Bar Signal
+- Removed minute >= 50 bar-close gate — BO LIMITs fire mid-bar
+- Captures intra-bar pullbacks to swing levels that were previously missed
+- All safety guards preserved (bar-key dedup, correlation, cooldown, exhaustion)
+- `docs/v612_BO_MIDBAR_SIGNAL.md`: full documentation
+
+### Version 6.11 — H4 DI Directional Bias (REMOVED IN v6.13)
+- BO SHORT blocked when H4 DI+ > DI- (bullish bias)
+- BO LONG blocked when H4 DI- > DI+ (bearish bias)
+- Two losing SHORTs (EUR/JPY -16p, AUD/JPY -17p) would have been blocked
+- `docs/v611_DI_DIRECTIONAL_BIAS.md`: full documentation (historical reference only)
+
+### Version 6.10 — Spread-Aware LIMIT Entry Buffer
+- LIMIT entries shift toward fill direction by `max(pip × 0.5, spread × 0.5)`
+- Prevents missed fills when Ask (not Bid) must reach Buy LIMIT
+- Real case: GBP/JPY Buy LIMIT at 213.491 never filled — buffer would have helped
 - `docs/v610_LIMIT_SPREAD_BUFFER.md`: full implementation plan
-
-### Version 6.9.6 — Per-Pair Breakout Distance
-- BREAKOUT_CONFIRMATION_PIPS moved from global constant to per-pair in PAIRS_CONFIG
-- EUR/JPY: 1.5p, GBP/JPY: 1.5p, AUD/JPY: 5.0p
-- Driven by `scripts/optimize_breakout_distance.py` across 4 backtest runs (2,742 BO trades)
-- AUD/JPY: 2-5p zone loses -380p consistently across all runs; 5.0p threshold gains +450-475p
-- Trailing stop permanently removed (v6.9.5), legacy test files cleaned up
-- 245/245 unit tests passing
-
-### Version 6.9.5 — Remove Trailing Stop, SL 25→20
-- Trailing stop (EDIT_ORDER TGT=15/SL=5) removed entirely
-- Contradictory with 25p SL / 20p TP — trailing killed trades 3p from TP
-- MIN_SL_PIPS reduced from 25 to 20 (1:1 risk/reward with TP=20)
-- 8 trailing test scripts archived to `archive/trailing_experiments/`
-- 4 trailing tests replaced with 3 simplified TP tests
-
-### Version 6.9.4 — Defensive BO Distance + Level Exhaustion Guard
-- Minimum breakout distance: BO entries require price ≥ BREAKOUT_CONFIRMATION_PIPS (1.5p) past swing level
-- Level exhaustion guard: BO level marked exhausted for LEVEL_COOLDOWN_HOURS (4h) after LIMIT_ENTRY placement
-- Diagnosed 3 failed BO LONG trades (all had <1p breakout distance)
-- `scripts/diagnose_failed_bo_trades.py` created
 
 ### Version 6.9.3 — Server-Side Trailing Stop (REMOVED in v6.9.5)
 - EDIT_ORDER-based trailing stop at TGT=15p / SL=5p
@@ -1047,5 +1166,5 @@ RSI_OVERBOUGHT = 70  # For range mode
 
 ---
 
-**Last Updated:** April 7, 2026
-**Current Version:** 2.2.0
+**Last Updated:** May 24, 2026
+**Current Version:** 6.13

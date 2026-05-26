@@ -56,7 +56,7 @@ Add a comment at line 952 documenting the intent:
 - RSI/ADX/DI calculation (still from completed bars)
 - Trend filter (still from completed bars)
 - SL/TP logic (unchanged)
-- DI bias filter (unchanged)
+- DI bias filter (unchanged in v6.12, **removed in v6.13**)
 - Spread buffer (unchanged)
 - Per-pair breakout_conf (unchanged)
 
