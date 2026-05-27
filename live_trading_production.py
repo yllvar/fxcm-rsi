@@ -70,7 +70,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.19"  # v6.17 baseline revert + M5 entry level refinement (analysis: fill rate 48.5%, 53.3% WR, 5299 wins/4yr)
+VERSION = "6.20"  # Lowered MEAN_REVERSION_THRESHOLD 35→10p to prevent unfillable LIMITs when nearest swing is 30p from market
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -83,7 +83,7 @@ MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
 ADX_STRONG_TREND = 40  # Trend following when ADX > 40
 ADX_RANGE = 25  # RSI reversal when ADX < 25
 
-MEAN_REVERSION_THRESHOLD = 35.0  # Max BO entry distance from swing level (pips) -- formerly MR threshold
+MEAN_REVERSION_THRESHOLD = 10.0  # Max BO entry distance from swing level (pips); lowered from 35 to prevent unfillable LIMITs 30p above market
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
 PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
