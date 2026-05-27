@@ -17,6 +17,44 @@ from live_trading_production import (
 )
 
 
+PRE_SESSION_N_BARS = 3
+
+
+def _get_session(hour):
+    if 0 <= hour < 8:
+        return 'TOKYO', 0
+    elif 8 <= hour < 13:
+        return 'LONDON', 8
+    elif 13 <= hour < 21:
+        return 'NY', 13
+    return None, None
+
+
+def _compute_pre_session_drift(df_h1, current_idx, current_hour):
+    """Determine directional drift in bars just before current session opened.
+    Returns 'UP', 'DOWN', 'FLAT', or None."""
+    result = _get_session(current_hour)
+    if result is None or result[0] is None:
+        return None
+    session, open_hour = result
+    pre_hours = [(open_hour - i - 1) % 24 for i in range(PRE_SESSION_N_BARS)]
+    drift_bars = []
+    for h in pre_hours:
+        for idx in range(current_idx - 1, max(0, current_idx - 100), -1):
+            if df_h1.iloc[idx]['datetime'].hour == h:
+                bar = df_h1.iloc[idx]
+                drift_bars.append(1 if bar['Close'] > bar['Open'] else -1)
+                break
+    if len(drift_bars) < 2:
+        return None
+    avg = sum(drift_bars) / len(drift_bars)
+    if avg > 0.3:
+        return 'UP'
+    elif avg < -0.3:
+        return 'DOWN'
+    return 'FLAT'
+
+
 def compute_indicators(df_h1, df_h4=None):
     """Compute RSI, swing points, ATR on H1; ADX on H4. Returns enriched H1 DataFrame."""
     out = df_h1.copy()
@@ -137,6 +175,18 @@ def evaluate_signal(df_h1, current_idx, pair):
     if signal is None:
         return None
 
+    # Pre-session drift alignment (v6.21+)
+    current_hour = current['datetime'].hour if hasattr(current, 'datetime') else None
+    if current_hour is not None:
+        pre_drift = _compute_pre_session_drift(df_h1, current_idx, current_hour)
+    else:
+        pre_drift = None
+    session_aligned = (
+        pre_drift is not None and
+        ((signal == 'LONG' and pre_drift == 'UP') or
+         (signal == 'SHORT' and pre_drift == 'DOWN'))
+    )
+
     return {
         'signal': signal,
         'entry_level': entry_level,
@@ -149,6 +199,9 @@ def evaluate_signal(df_h1, current_idx, pair):
         'breakout_conf': breakout_conf,
         'bar_low': bar_low,
         'bar_high': bar_high,
+        'session': _get_session(current_hour)[0] if current_hour is not None else None,
+        'pre_session_drift': pre_drift,
+        'session_aligned': session_aligned,
     }
 
 
@@ -160,10 +213,10 @@ def refine_entry_level_with_m5(entry_level, direction, df_m5, pip_mult, max_dist
     sh = np.full(len(df_m5), np.nan)
     sl = np.full(len(df_m5), np.nan)
     for i in range(1, len(df_m5) - 1):
-        if df_m5['H'].iloc[i] > df_m5['H'].iloc[i-1] and df_m5['H'].iloc[i] > df_m5['H'].iloc[i+1]:
-            sh[i] = df_m5['H'].iloc[i]
-        if df_m5['L'].iloc[i] < df_m5['L'].iloc[i-1] and df_m5['L'].iloc[i] < df_m5['L'].iloc[i+1]:
-            sl[i] = df_m5['L'].iloc[i]
+        if df_m5['High'].iloc[i] > df_m5['High'].iloc[i-1] and df_m5['High'].iloc[i] > df_m5['High'].iloc[i+1]:
+            sh[i] = df_m5['High'].iloc[i]
+        if df_m5['Low'].iloc[i] < df_m5['Low'].iloc[i-1] and df_m5['Low'].iloc[i] < df_m5['Low'].iloc[i+1]:
+            sl[i] = df_m5['Low'].iloc[i]
     if direction == 'SHORT':
         candidates = sl[~np.isnan(sl)]
     else:

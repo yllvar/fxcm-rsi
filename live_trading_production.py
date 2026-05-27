@@ -70,7 +70,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.21"  # Midpoint entry: LIMIT at bar center instead of swing extreme (WR 58%->75%, PF 1.39->3.06)
+VERSION = "6.21"  # Midpoint entry + removed Module #3 trend-reversal early exit (restored 20SL/20TP)
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -112,7 +112,6 @@ class RSILiveTrader:
         self.total_checks = 0
         self.total_signals = 0
         self.total_trades = 0
-        self.total_exits_by_trend = 0
         self.trade_history = []
         
         # v5.4: ATR-based SL tracking per position
@@ -1186,33 +1185,6 @@ class RSILiveTrader:
                     # Save position snapshot
                     self._save_position_snapshot(position_record)
 
-                    # Trend-reversal early exit (Module #3): if H1 trend flipped against position, close
-                    position_direction = 'LONG' if direction > 0 else 'SHORT'
-                    trend_reversal = False
-                    trend_reason = None
-                    try:
-                        df_tr = self.get_historical_data(instrument, 'H1', days=3)
-                        if df_tr is not None and len(df_tr) >= 30:
-                            closes = df_tr.tail(6)['Close'].values
-                            first_close = closes[0]
-                            above_first = sum(1 for c in closes[1:] if c > first_close)
-                            if position_direction == 'SHORT' and above_first >= 4:
-                                trend_reversal = True
-                                trend_reason = 'H1 UPTREND against SHORT'
-                            elif position_direction == 'LONG' and above_first <= 2:
-                                trend_reversal = True
-                                trend_reason = 'H1 DOWNTREND against LONG'
-                    except Exception:
-                        pass
-
-                    if trend_reversal:
-                        logger.info(f"{instrument} [TID:{trade_id}]: TREND REVERSAL - {trend_reason} (P/L={pnl_pips:+.1f}p) - CLOSING EARLY")
-                        self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                        self.position_sl_pips.pop(trade_id, None)
-                        self.position_sl_pips.pop(instrument, None)
-                        self.total_exits_by_trend += 1
-                        continue
-
                     if pnl_pips >= TP_PIPS:
                         logger.info(f"{instrument} [TID:{trade_id}]: TP HIT +{pnl_pips:.1f} pips - CLOSING")
                         self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
@@ -1324,7 +1296,6 @@ class RSILiveTrader:
             'total_checks': self.total_checks,
             'total_signals': self.total_signals,
             'total_trades': self.total_trades,
-            'total_exits_by_trend': self.total_exits_by_trend,
             'account_balance': float(account.balance) if account else 0,
             'account_equity': float(account.equity) if account else 0,
             'open_positions': len(self.get_open_positions())
@@ -1341,7 +1312,6 @@ class RSILiveTrader:
         logger.info(f"Total Checks: {self.total_checks}")
         logger.info(f"Total Signals: {self.total_signals}")
         logger.info(f"Total Trades: {self.total_trades}")
-        logger.info(f"Trend Reversal Exits: {self.total_exits_by_trend}")
         logger.info(f"Balance: ${report['account_balance']:,.2f}")
         logger.info(f"Equity: ${report['account_equity']:,.2f}")
         logger.info(f"Open Positions: {report['open_positions']}")
@@ -1359,7 +1329,6 @@ class RSILiveTrader:
             'total_checks': self.total_checks,
             'total_signals': self.total_signals,
             'total_trades': self.total_trades,
-            'total_exits_by_trend': self.total_exits_by_trend,
             'final_balance': float(account.balance) if account else 0,
             'final_equity': float(account.equity) if account else 0,
             'trade_history': self.trade_history
@@ -1375,7 +1344,6 @@ class RSILiveTrader:
         logger.info(f"Total Checks: {self.total_checks}")
         logger.info(f"Total Signals: {self.total_signals}")
         logger.info(f"Total Trades: {self.total_trades}")
-        logger.info(f"Trend Reversal Exits: {self.total_exits_by_trend}")
         logger.info(f"Final Balance: ${final_report['final_balance']:,.2f}")
         logger.info(f"Final Equity: ${final_report['final_equity']:,.2f}")
         logger.info("="*60)
