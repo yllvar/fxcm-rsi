@@ -67,7 +67,7 @@ def base_trader():
     t.fx = MagicMock()
     t.get_offer = MagicMock(return_value=make_mock_offer())
     t.get_open_positions = MagicMock(return_value=[])
-    t.get_adaptive_signal = MagicMock(return_value=('SHORT', 45, 'RANGE', 20, 105.5, 'SWING_LOW_BREAK', 25))
+    t.get_adaptive_signal = MagicMock(return_value=('SHORT', 45, 'RANGE', 20, 105.5, 'SWING_LOW_BREAK', 25, True))
     t._save_trade = MagicMock()
     t.last_signal_time = {}
     t._processed_bar = set()
@@ -144,7 +144,7 @@ class TestCheckSignalsGate:
         self.t = base_trader()
         # Make get_adaptive_signal return signal only for CALLED pairs
         # check_signals iterates EUR/JPY, GBP/JPY, AUD/JPY in order
-        self.t.get_adaptive_signal = MagicMock(return_value=(None, None, 'UNKNOWN', 0, None, None, 25))
+        self.t.get_adaptive_signal = MagicMock(return_value=(None, None, 'UNKNOWN', 0, None, None, 25, True))
 
     def test_6_pending_alive_skips_signal(self):
         """Pending LIMIT < 2h → get_adaptive_signal NOT called for that pair."""
@@ -219,7 +219,7 @@ class TestIntegration:
     @pytest.fixture(autouse=True)
     def setup(self):
         self.t = base_trader()
-        self.t.get_adaptive_signal = MagicMock(return_value=(None, None, 'UNKNOWN', 0, None, None, 25))
+        self.t.get_adaptive_signal = MagicMock(return_value=(None, None, 'UNKNOWN', 0, None, None, 25, True))
 
     def test_12_lifecycle_alive_skips_signal(self):
         """LIMIT placed, <2h old, new cycle → signal skipped, LIMIT preserved."""

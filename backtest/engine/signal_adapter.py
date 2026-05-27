@@ -56,7 +56,7 @@ def _compute_pre_session_drift(df_h1, current_idx, current_hour):
 
 
 def compute_indicators(df_h1, df_h4=None):
-    """Compute RSI, swing points, ATR on H1; ADX on H4. Returns enriched H1 DataFrame."""
+    """Compute RSI, swing points, ATR on H1; ADX/DI on H4 (time-aligned per H1 bar)."""
     out = df_h1.copy()
 
     out = _calculate_rsi(out, RSI_PERIOD)
@@ -64,11 +64,16 @@ def compute_indicators(df_h1, df_h4=None):
     out = _calculate_swing_points(out)
 
     if df_h4 is not None and len(df_h4) >= 20:
-        df_h4 = _calculate_adx(df_h4, 14)
-        latest_h4_adx = df_h4.iloc[-1].to_dict() if len(df_h4) > 0 else {}
-        out['H4_ADX'] = latest_h4_adx.get('ADX', np.nan)
-        out['H4_PLUS_DI'] = latest_h4_adx.get('PLUS_DI', np.nan)
-        out['H4_MINUS_DI'] = latest_h4_adx.get('MINUS_DI', np.nan)
+        df_h4_adx = _calculate_adx(df_h4.copy(), 14)
+        h4_vals = df_h4_adx[['datetime', 'ADX', 'PLUS_DI', 'MINUS_DI']].copy().sort_values('datetime')
+        h1_times = out[['datetime']].copy().sort_values('datetime')
+        merged = pd.merge_asof(
+            h1_times, h4_vals, on='datetime', direction='backward'
+        )
+        merged.index = out.index
+        out['H4_ADX'] = merged['ADX']
+        out['H4_PLUS_DI'] = merged['PLUS_DI']
+        out['H4_MINUS_DI'] = merged['MINUS_DI']
     else:
         out['H4_ADX'] = np.nan
         out['H4_PLUS_DI'] = np.nan
@@ -77,11 +82,15 @@ def compute_indicators(df_h1, df_h4=None):
     return out
 
 
-def evaluate_signal(df_h1, current_idx, pair):
+def evaluate_signal(df_h1, current_idx, pair, trend_filter='h1_6bar'):
     """
     Evaluate signal at current_idx using data up to (and including) current_idx.
     Mirrors get_adaptive_signal() from live_trading_production.py lines 385-596.
-    Returns dict with signal info, or None if no signal.
+    
+    trend_filter modes:
+      'h1_6bar':   6-bar H1 close count (current)
+      'h4_di':     H4 DI cross (+DI > -DI = bullish block SHORT, etc.)
+      'consensus': Both h1_6bar AND h4_di must agree to block
     """
     pip_mult = PAIRS_CONFIG.get(pair, {}).get('pip_mult', 0.01)
     breakout_conf = PAIRS_CONFIG.get(pair, {}).get('breakout_conf_pips', BREAKOUT_CONFIRMATION_PIPS)
@@ -129,6 +138,26 @@ def evaluate_signal(df_h1, current_idx, pair):
         recent_uptrend = above_first >= 4
         recent_downtrend = above_first <= 2
 
+    # H4 DI trend
+    plus_di = current.get('H4_PLUS_DI', np.nan)
+    minus_di = current.get('H4_MINUS_DI', np.nan)
+    di_threshold = 3.0
+    h4_bullish = (not pd.isna(plus_di) and not pd.isna(minus_di)
+                  and plus_di > minus_di + di_threshold)
+    h4_bearish = (not pd.isna(plus_di) and not pd.isna(minus_di)
+                  and minus_di > plus_di + di_threshold)
+
+    # Apply trend_filter mode
+    if trend_filter == 'h4_di':
+        block_short = h4_bullish
+        block_long = h4_bearish
+    elif trend_filter == 'consensus':
+        block_short = recent_uptrend and h4_bullish
+        block_long = recent_downtrend and h4_bearish
+    else:  # 'h1_6bar' (current)
+        block_short = recent_uptrend
+        block_long = recent_downtrend
+
     # Adx regime
     adx_val = current.get('H4_ADX', np.nan)
     if pd.isna(adx_val):
@@ -147,7 +176,7 @@ def evaluate_signal(df_h1, current_idx, pair):
     bar_high = None
 
     # BO SHORT
-    if nearest_low_val is not None and not recent_uptrend:
+    if nearest_low_val is not None and not block_short:
         if current_price < nearest_low_val:
             dist_break = abs(current_price - nearest_low_val) / pip_mult
             if breakout_conf <= dist_break <= MEAN_REVERSION_THRESHOLD:
@@ -160,7 +189,7 @@ def evaluate_signal(df_h1, current_idx, pair):
                         bar_low = df_window.loc[nearest_low_idx, 'Low']
 
     # BO LONG
-    if signal is None and nearest_high_val is not None and not recent_downtrend:
+    if signal is None and nearest_high_val is not None and not block_long:
         if current_price > nearest_high_val:
             dist_break = abs(current_price - nearest_high_val) / pip_mult
             if breakout_conf <= dist_break <= MEAN_REVERSION_THRESHOLD:

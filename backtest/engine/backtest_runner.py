@@ -51,6 +51,7 @@ def run_backtest(
     level_cooldown_bars=4,
     use_m5_refinement=False,
     entry_mode='current',
+    trend_filter='h1_6bar',
     verbose=True,
     initial_balance=40000.0,
     pip_to_usd_estimate=6.67,
@@ -68,6 +69,7 @@ def run_backtest(
         print(f"{'=' * 60}")
         print(f"  Period: {start_date or 'earliest'} to {end_date or 'latest'}")
         print(f"  Entry mode: {entry_mode}")
+        print(f"  Trend filter: {trend_filter}")
 
     df_dict, common_idx = load_all_pairs(pairs, start_date, end_date)
     common_idx = common_idx.sort_values()
@@ -135,7 +137,7 @@ def run_backtest(
             if bar_idx >= len(df):
                 continue
 
-            signal = evaluate_signal(df, bar_idx, pair)
+            signal = evaluate_signal(df, bar_idx, pair, trend_filter=trend_filter)
             if signal is None:
                 continue
 
