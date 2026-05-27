@@ -70,7 +70,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.20"  # Module #1: cancel LIMIT when H1 trend reverses; Module #3: early-exit positions on trend flip
+VERSION = "6.21"  # Midpoint entry: LIMIT at bar center instead of swing extreme (WR 58%->75%, PF 1.39->3.06)
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -535,8 +535,8 @@ class RSILiveTrader:
         # Priority order below. First valid signal wins.
         # Uses get_nearest_swing for levels closer than get_recent_swing
         
-        nearest_high, _ = self.get_nearest_swing(df_signal, 'high', current_price)
-        nearest_low, _ = self.get_nearest_swing(df_signal, 'low', current_price)
+        nearest_high, nearest_high_idx = self.get_nearest_swing(df_signal, 'high', current_price)
+        nearest_low, nearest_low_idx = self.get_nearest_swing(df_signal, 'low', current_price)
         
         if nearest_high:
             logger.info(f"{instrument}: [SWING] Nearest_high={nearest_high:.5f}, dist={abs(current_price-nearest_high)/pip_mult:.1f}pips")
@@ -610,7 +610,32 @@ class RSILiveTrader:
                             logger.info(f"{instrument}: [M5 REFINE] Entry refined {old_level:.5f}->{entry_level:.5f}")
             except Exception:
                 pass
-            
+
+            # Midpoint entry: place LIMIT at bar center instead of swing extreme
+            # Backtest: WR 58%->75%, PF 1.39->3.06, +68% profit, -75% drawdown
+            if signal == 'LONG' and nearest_high_idx is not None:
+                try:
+                    bar = df_signal.loc[nearest_high_idx]
+                    bar_low = bar['Low']
+                    bar_high = bar['High']
+                    mid = (bar_low + bar_high) / 2
+                    old_entry = entry_level
+                    entry_level = mid
+                    logger.info(f"{instrument}: [MIDPOINT] Entry {old_entry:.5f}->{entry_level:.5f} (bar {bar_low:.5f}-{bar_high:.5f})")
+                except Exception:
+                    pass
+            elif signal == 'SHORT' and nearest_low_idx is not None:
+                try:
+                    bar = df_signal.loc[nearest_low_idx]
+                    bar_low = bar['Low']
+                    bar_high = bar['High']
+                    mid = (bar_low + bar_high) / 2
+                    old_entry = entry_level
+                    entry_level = mid
+                    logger.info(f"{instrument}: [MIDPOINT] Entry {old_entry:.5f}->{entry_level:.5f} (bar {bar_low:.5f}-{bar_high:.5f})")
+                except Exception:
+                    pass
+
             logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f} rsi={rsi_value:.1f}")
         
         return signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips

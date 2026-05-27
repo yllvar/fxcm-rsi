@@ -68,15 +68,15 @@ def evaluate_signal(df_h1, current_idx, pair):
         return None
 
     # P1 filter: distance to nearest swing < 2 pips
-    nearest_high = _get_nearest_swing_val(swing_highs, current_price)
-    nearest_low = _get_nearest_swing_val(swing_lows, current_price)
+    nearest_high_val, nearest_high_idx = _get_nearest_swing_val(swing_highs, current_price)
+    nearest_low_val, nearest_low_idx = _get_nearest_swing_val(swing_lows, current_price)
 
-    if nearest_high is not None:
-        dist_h = abs(current_price - nearest_high) / pip_mult
+    if nearest_high_val is not None:
+        dist_h = abs(current_price - nearest_high_val) / pip_mult
         if dist_h < 2:
             return None
-    if nearest_low is not None:
-        dist_l = abs(current_price - nearest_low) / pip_mult
+    if nearest_low_val is not None:
+        dist_l = abs(current_price - nearest_low_val) / pip_mult
         if dist_l < 2:
             return None
 
@@ -105,26 +105,34 @@ def evaluate_signal(df_h1, current_idx, pair):
     signal = None
     entry_level = None
     level_type = None
+    bar_low = None
+    bar_high = None
 
     # BO SHORT
-    if nearest_low is not None and not recent_uptrend:
-        if current_price < nearest_low:
-            dist_break = abs(current_price - nearest_low) / pip_mult
+    if nearest_low_val is not None and not recent_uptrend:
+        if current_price < nearest_low_val:
+            dist_break = abs(current_price - nearest_low_val) / pip_mult
             if breakout_conf <= dist_break <= MEAN_REVERSION_THRESHOLD:
                 if rsi_val < 60:
                     signal = 'SHORT'
-                    entry_level = nearest_low
+                    entry_level = nearest_low_val
                     level_type = 'SWING_LOW_BREAK'
+                    if nearest_low_idx is not None:
+                        bar_high = df_window.loc[nearest_low_idx, 'High']
+                        bar_low = df_window.loc[nearest_low_idx, 'Low']
 
     # BO LONG
-    if signal is None and nearest_high is not None and not recent_downtrend:
-        if current_price > nearest_high:
-            dist_break = abs(current_price - nearest_high) / pip_mult
+    if signal is None and nearest_high_val is not None and not recent_downtrend:
+        if current_price > nearest_high_val:
+            dist_break = abs(current_price - nearest_high_val) / pip_mult
             if breakout_conf <= dist_break <= MEAN_REVERSION_THRESHOLD:
                 if rsi_val > 40:
                     signal = 'LONG'
-                    entry_level = nearest_high
+                    entry_level = nearest_high_val
                     level_type = 'SWING_HIGH_BREAK'
+                    if nearest_high_idx is not None:
+                        bar_low = df_window.loc[nearest_high_idx, 'Low']
+                        bar_high = df_window.loc[nearest_high_idx, 'High']
 
     if signal is None:
         return None
@@ -139,6 +147,8 @@ def evaluate_signal(df_h1, current_idx, pair):
         'current_price': current_price,
         'pip_mult': pip_mult,
         'breakout_conf': breakout_conf,
+        'bar_low': bar_low,
+        'bar_high': bar_high,
     }
 
 
@@ -166,13 +176,21 @@ def refine_entry_level_with_m5(entry_level, direction, df_m5, pip_mult, max_dist
     return entry_level
 
 
-def compute_entry_price(signal_info, pair, df_m5=None):
+def compute_entry_price(signal_info, pair, df_m5=None, entry_mode='current'):
     """Mirrors place_order LIMIT entry price calculation (live_bot lines 684-698).
     Uses M5 swing refinement when df_m5 is provided.
+    
+    entry_mode options:
+      'current':   entry_level + buffer (existing — entry at swing extreme)
+      'midpoint':  (entry_level + bar_low/bar_high) / 2 + buffer (entry at bar center)
+      'fib_382':   entry_level - 0.382*range for LONG, +0.382*range for SHORT + buffer
+      'fib_618':   entry_level - 0.618*range for LONG, +0.618*range for SHORT + buffer
     """
     entry_level = signal_info['entry_level']
     direction = signal_info['signal']
     pip_mult = signal_info['pip_mult']
+    bar_low = signal_info.get('bar_low')
+    bar_high = signal_info.get('bar_high')
 
     # M5 entry level refinement
     if df_m5 is not None:
@@ -183,6 +201,24 @@ def compute_entry_price(signal_info, pair, df_m5=None):
         buffer = config_buffer * pip_mult
     else:
         buffer = max(pip_mult * 0.5, 0.0)
+
+    # Apply entry mode to shift entry_level away from the swing extreme
+    if entry_mode != 'current' and bar_low is not None and bar_high is not None:
+        bar_range = bar_high - bar_low
+        if direction == 'LONG':
+            if entry_mode == 'midpoint':
+                entry_level = bar_low + bar_range / 2
+            elif entry_mode == 'fib_382':
+                entry_level = bar_high - 0.382 * bar_range
+            elif entry_mode == 'fib_618':
+                entry_level = bar_high - 0.618 * bar_range
+        else:  # SHORT — pull entry UP from swing_low toward bar_high
+            if entry_mode == 'midpoint':
+                entry_level = bar_low + bar_range / 2
+            elif entry_mode == 'fib_382':
+                entry_level = bar_low + 0.382 * bar_range
+            elif entry_mode == 'fib_618':
+                entry_level = bar_low + 0.618 * bar_range
 
     if direction == 'LONG':
         entry_price = entry_level + buffer
@@ -296,9 +332,10 @@ def _calculate_adx(df, period=14):
 
 
 def _get_nearest_swing_val(swing_series, current_price):
-    """Find the swing level closest in price."""
+    """Find the swing level closest in price. Returns (value, index) or (None, None)."""
     if len(swing_series) == 0:
-        return None
+        return None, None
     values = swing_series.values
     distances = np.abs(values - current_price)
-    return values[np.argmin(distances)]
+    nearest_idx = np.argmin(distances)
+    return values[nearest_idx], swing_series.index[nearest_idx]

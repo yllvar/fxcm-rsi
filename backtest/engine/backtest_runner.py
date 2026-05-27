@@ -50,6 +50,7 @@ def run_backtest(
     max_bars_pending=2,
     level_cooldown_bars=4,
     use_m5_refinement=False,
+    entry_mode='current',
     verbose=True,
     initial_balance=40000.0,
     pip_to_usd_estimate=6.67,
@@ -66,6 +67,7 @@ def run_backtest(
         print(f" BACKTEST: {', '.join(pairs)}")
         print(f"{'=' * 60}")
         print(f"  Period: {start_date or 'earliest'} to {end_date or 'latest'}")
+        print(f"  Entry mode: {entry_mode}")
 
     df_dict, common_idx = load_all_pairs(pairs, start_date, end_date)
     common_idx = common_idx.sort_values()
@@ -143,7 +145,7 @@ def run_backtest(
                 bar_time = common_idx[bar_idx]
                 m5_slice = df_m5[(df_m5.index >= bar_time - pd.Timedelta(hours=3)) &
                                  (df_m5.index <= bar_time)].copy().reset_index(drop=False)
-            entry = compute_entry_price(signal, pair, df_m5=m5_slice)
+            entry = compute_entry_price(signal, pair, df_m5=m5_slice, entry_mode=entry_mode)
             entry_level = signal['entry_level']
             pip_mult = signal['pip_mult']
 
