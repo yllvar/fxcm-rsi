@@ -117,7 +117,7 @@ class RSILiveTrader:
         
         # v5.4: ATR-based SL tracking per position
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
-        self._processed_bar = set()  # Track processed H1 bars → one signal per bar
+        self._processed_bar = set()  # Track processed H1 bars -> one signal per bar
         self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
         self.pending_limits = {}  # {instrument: {order_id, placed_at, direction}}
         self.exhausted_bo_levels = {}  # {instrument: [(entry_level, expiry_time)]} -- same-level refire guard
@@ -391,7 +391,7 @@ class RSILiveTrader:
         1. BO SHORT below swing_low -- RSI < 60
         2. BO LONG above swing_high -- RSI > 40
         
-        Trend filter: 6 H1 bars, close-vs-first (≥4 above = uptrend, ≤2 above = downtrend)
+        Trend filter: 6 H1 bars, close-vs-first (>=4 above = uptrend, <=2 above = downtrend)
         Entry: LIMIT at swing level (all signals)
         TP: 20 pips, SL: 25 pips fixed
         
@@ -565,7 +565,7 @@ class RSILiveTrader:
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
                 if dist_to_low_break < breakout_conf:
-                    logger.info(f"{instrument}: [BREAKOUT] BO SHORT -- breakdown only {dist_to_low_break:.1f}p (need ≥{breakout_conf}p for this pair)")
+                    logger.info(f"{instrument}: [BREAKOUT] BO SHORT -- breakdown only {dist_to_low_break:.1f}p (need >={breakout_conf}p for this pair)")
                 elif dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value < 60:
                         signal = 'SHORT'
@@ -579,7 +579,7 @@ class RSILiveTrader:
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
                 if dist_to_high_break < breakout_conf:
-                    logger.info(f"{instrument}: [BREAKOUT] BO LONG -- breakout only {dist_to_high_break:.1f}p (need ≥{breakout_conf}p for this pair)")
+                    logger.info(f"{instrument}: [BREAKOUT] BO LONG -- breakout only {dist_to_high_break:.1f}p (need >={breakout_conf}p for this pair)")
                 elif dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value > 40:
                         signal = 'LONG'
@@ -607,7 +607,7 @@ class RSILiveTrader:
                         if abs(nearest - entry_level) / pip_mult < 5.0:  # Within 5 pips
                             old_level = entry_level
                             entry_level = nearest
-                            logger.info(f"{instrument}: [M5 REFINE] Entry refined {old_level:.5f}→{entry_level:.5f}")
+                            logger.info(f"{instrument}: [M5 REFINE] Entry refined {old_level:.5f}->{entry_level:.5f}")
             except Exception:
                 pass
             
@@ -1417,7 +1417,7 @@ class RSILiveTrader:
         try:
             orders_table = self.fx.get_table(ForexConnect.ORDERS)
             if orders_table.size > 0:
-                # Build offer_id → instrument mapping
+                # Build offer_id -> instrument mapping
                 offers_table = self.fx.get_table(ForexConnect.OFFERS)
                 offer_map = {}
                 for k in range(offers_table.size):
