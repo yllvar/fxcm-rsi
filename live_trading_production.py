@@ -377,15 +377,11 @@ class RSILiveTrader:
             nearest_idx = distances.idxmin()
             return swings.loc[nearest_idx, 'SwingLow'], nearest_idx
     
-    def _is_m15_swing_broken(self, instrument, df_m5):
+    def _is_m15_low_broken(self, instrument, df_m5):
         """
-        v79: Check if nearest M15 swing (4h lookback) has been broken by any wick.
-        
-        Resamples M5 to M15, detects swings with M15_SWING_LOOKBACK (16 bars = 4h).
-        If the nearest M15 swing low before current time has been broken by any
-        subsequent M15 bar's low → M15 swing is "broken" (allow SHORT).
-        
-        Returns: True if broken or unknown (allow signal), False if unbroken (block SHORT).
+        v79: Check if nearest M15 swing low (4h lookback) has been broken below.
+        Used to filter SHORT signals. If M15 hasn't confirmed a downtrend, block SHORT.
+        Returns: True if broken or unknown (allow), False if unbroken (block).
         """
         try:
             df_m15 = df_m5.resample('15min').agg({
@@ -393,7 +389,7 @@ class RSILiveTrader:
             }).dropna()
 
             if len(df_m15) < M15_SWING_LOOKBACK * 2 + 1:
-                return True  # Not enough M15 data
+                return True
 
             lookback = M15_SWING_LOOKBACK
             swing_times = []
@@ -415,7 +411,7 @@ class RSILiveTrader:
                     swing_vals.append(df_m15['Low'].iloc[i])
 
             if len(swing_times) == 0:
-                return True  # No M15 swings — can't filter
+                return True
 
             current_time = df_m5.index[-1]
             nearest_time = None
@@ -431,19 +427,84 @@ class RSILiveTrader:
 
             after = df_m15.loc[nearest_time:]
             if len(after) <= 1:
-                return True  # Only the swing bar — need more data
+                return True
 
             broken = after['Low'].min() < nearest_val
 
             if broken:
-                logger.debug(f"{instrument}: [M15 FILTER] Swing {nearest_val:.5f} BROKEN")
+                logger.debug(f"{instrument}: [M15 LOW] Swing {nearest_val:.5f} BROKEN")
             else:
-                logger.info(f"{instrument}: [M15 FILTER] Swing {nearest_val:.5f} UNBROKEN — blocking SHORT")
+                logger.info(f"{instrument}: [M15 LOW] Swing {nearest_val:.5f} UNBROKEN - blocking SHORT")
 
             return broken
 
         except Exception as e:
-            logger.warning(f"{instrument}: [M15 FILTER] Error: {e} — defaulting to allow")
+            logger.warning(f"{instrument}: [M15 LOW] Error: {e} - defaulting to allow")
+            return True
+
+    def _is_m15_high_broken(self, instrument, df_m5):
+        """
+        v79: Check if nearest M15 swing high (4h lookback) has been broken above.
+        Used to filter LONG signals. If M15 hasn't confirmed an uptrend, block LONG.
+        Returns: True if broken or unknown (allow), False if unbroken (block).
+        """
+        try:
+            df_m15 = df_m5.resample('15min').agg({
+                'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'
+            }).dropna()
+
+            if len(df_m15) < M15_SWING_LOOKBACK * 2 + 1:
+                return True
+
+            lookback = M15_SWING_LOOKBACK
+            swing_times = []
+            swing_vals = []
+
+            for i in range(lookback, len(df_m15) - lookback):
+                is_high = True
+                for j in range(i - lookback, i):
+                    if df_m15['High'].iloc[j] > df_m15['High'].iloc[i]:
+                        is_high = False
+                        break
+                if is_high:
+                    for j in range(i + 1, i + lookback + 1):
+                        if df_m15['High'].iloc[j] > df_m15['High'].iloc[i]:
+                            is_high = False
+                            break
+                if is_high:
+                    swing_times.append(df_m15.index[i])
+                    swing_vals.append(df_m15['High'].iloc[i])
+
+            if len(swing_times) == 0:
+                return True
+
+            current_time = df_m5.index[-1]
+            nearest_time = None
+            nearest_val = None
+
+            for t, v in zip(swing_times, swing_vals):
+                if t <= current_time:
+                    nearest_time = t
+                    nearest_val = v
+
+            if nearest_time is None:
+                return True
+
+            after = df_m15.loc[nearest_time:]
+            if len(after) <= 1:
+                return True
+
+            broken = after['High'].max() > nearest_val
+
+            if broken:
+                logger.debug(f"{instrument}: [M15 HIGH] Swing {nearest_val:.5f} BROKEN")
+            else:
+                logger.info(f"{instrument}: [M15 HIGH] Swing {nearest_val:.5f} UNBROKEN - blocking LONG")
+
+            return broken
+
+        except Exception as e:
+            logger.warning(f"{instrument}: [M15 HIGH] Error: {e} - defaulting to allow")
             return True
 
     def calculate_atr(self, df, period=14):
@@ -661,7 +722,8 @@ class RSILiveTrader:
             recent_m5 = df_m5.tail(36)
             
             # v79: M15 4h swing break filter — compute once before M5 loops
-            m15_swing_broken = self._is_m15_swing_broken(instrument, df_m5)
+            m15_low_broken = self._is_m15_low_broken(instrument, df_m5)
+            m15_high_broken = self._is_m15_high_broken(instrument, df_m5)
             
             # SHORT: find M5 swing low recently broken below
             if not block_short and rsi_value is not None and not pd.isna(rsi_value) and rsi_value < 60:
@@ -680,7 +742,7 @@ class RSILiveTrader:
                     if break_vol <= M5_MIN_BREAK_VOLUME:
                         logger.info(f"{instrument}: [M5 BREAK] SHORT swing {sw:.5f} broken (vol={break_vol} < {M5_MIN_BREAK_VOLUME}) - filtered")
                         continue
-                    if not m15_swing_broken:
+                    if not m15_low_broken:
                         logger.info(f"{instrument}: [M15 FILTER] SHORT blocked - M15 4h swing unbroken")
                         continue
                     signal = 'SHORT'
@@ -706,6 +768,9 @@ class RSILiveTrader:
                     break_vol = broken_bars.iloc[0].get('Volume', 0) or 0
                     if break_vol <= M5_MIN_BREAK_VOLUME:
                         logger.info(f"{instrument}: [M5 BREAK] LONG swing {sw:.5f} broken (vol={break_vol} < {M5_MIN_BREAK_VOLUME}) - filtered")
+                        continue
+                    if not m15_high_broken:
+                        logger.info(f"{instrument}: [M15 FILTER] LONG blocked - M15 4h swing high unbroken")
                         continue
                     signal = 'LONG'
                     use_market_order = True
@@ -1268,6 +1333,54 @@ class RSILiveTrader:
         logger.info(f"Final Equity: ${final_report['final_equity']:,.2f}")
         logger.info("="*60)
     
+    def _cancel_all_pending_orders(self):
+        """Cancel all pending orders for configured PAIRS (stale cleanup)."""
+        try:
+            orders = self.fx.get_table(ForexConnect.ORDERS)
+            if orders.size == 0:
+                return
+            cols = orders.get_row(0).columns
+            col_names = [cols.get(i).id for i in range(cols.size)]
+            oid_idx = col_names.index('order_id')
+            offer_idx = col_names.index('offer_id')
+            amt_idx = col_names.index('amount')
+            bs_idx = col_names.index('buy_sell')
+            rate_idx = col_names.index('rate')
+            accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
+            acct_id = accounts_table.get_row(0).account_id if accounts_table.size > 0 else None
+            if acct_id is None:
+                return
+            offers = self.fx.get_table(ForexConnect.OFFERS)
+            pair_offer_ids = set()
+            for i in range(offers.size):
+                o = offers.get_row(i)
+                if o.instrument in PAIRS:
+                    pair_offer_ids.add(str(o.offer_id))
+            cancelled = 0
+            for j in range(orders.size):
+                o = orders.get_row(j)
+                oid = str(o.get_cell(oid_idx))
+                offer_id = str(o.get_cell(offer_idx))
+                if offer_id not in pair_offer_ids:
+                    continue
+                cancel_req = self.fx.create_order_request(
+                    command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                    order_type=fxcorepy.Constants.Orders.LIMIT,
+                    OFFER_ID=offer_id,
+                    ACCOUNT_ID=acct_id,
+                    ORDER_ID=oid,
+                    AMOUNT=o.get_cell(amt_idx),
+                    BUY_SELL=o.get_cell(bs_idx),
+                    RATE=o.get_cell(rate_idx),
+                )
+                resp = self.fx.send_request(cancel_req)
+                if resp:
+                    cancelled += 1
+            if cancelled > 0:
+                logger.info(f"[CLEANUP] Cancelled {cancelled} stale pending order(s)")
+        except Exception as e:
+            logger.warning(f"[CLEANUP] Pending order cleanup error: {e}")
+
     def run(self):
         """Main trading loop"""
         logger.info("Starting connection to FXCM...")
@@ -1276,8 +1389,8 @@ class RSILiveTrader:
             logger.error("Failed to connect, exiting")
             return
         
-        # Cleanup orphaned pending orders - skip if API doesn't support it
-        # ORDERS dedup in get_open_positions() prevents new duplicates
+        # Cleanup orphaned pending orders from previous versions
+        self._cancel_all_pending_orders()
         
         # ==========================================
         # STARTUP SANITY CHECKS
