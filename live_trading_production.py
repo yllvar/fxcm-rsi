@@ -1358,24 +1358,30 @@ class RSILiveTrader:
                     pair_offer_ids.add(str(o.offer_id))
             cancelled = 0
             for j in range(orders.size):
-                o = orders.get_row(j)
-                oid = str(o.get_cell(oid_idx))
-                offer_id = str(o.get_cell(offer_idx))
-                if offer_id not in pair_offer_ids:
+                try:
+                    o = orders.get_row(j)
+                    oid = str(o.get_cell(oid_idx) or '')
+                    offer_id = str(o.get_cell(offer_idx) or '')
+                    if offer_id not in pair_offer_ids:
+                        continue
+                    amt = o.get_cell(amt_idx) or 0
+                    bs = o.get_cell(bs_idx) or 'B'
+                    rate = o.get_cell(rate_idx) or 0
+                    cancel_req = self.fx.create_order_request(
+                        command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                        order_type=fxcorepy.Constants.Orders.LIMIT,
+                        OFFER_ID=offer_id,
+                        ACCOUNT_ID=acct_id,
+                        ORDER_ID=oid,
+                        AMOUNT=amt,
+                        BUY_SELL=bs,
+                        RATE=rate,
+                    )
+                    resp = self.fx.send_request(cancel_req)
+                    if resp:
+                        cancelled += 1
+                except Exception:
                     continue
-                cancel_req = self.fx.create_order_request(
-                    command=fxcorepy.Constants.Commands.DELETE_ORDER,
-                    order_type=fxcorepy.Constants.Orders.LIMIT,
-                    OFFER_ID=offer_id,
-                    ACCOUNT_ID=acct_id,
-                    ORDER_ID=oid,
-                    AMOUNT=o.get_cell(amt_idx),
-                    BUY_SELL=o.get_cell(bs_idx),
-                    RATE=o.get_cell(rate_idx),
-                )
-                resp = self.fx.send_request(cancel_req)
-                if resp:
-                    cancelled += 1
             if cancelled > 0:
                 logger.info(f"[CLEANUP] Cancelled {cancelled} stale pending order(s)")
         except Exception as e:
