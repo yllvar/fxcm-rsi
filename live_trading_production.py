@@ -70,7 +70,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.20"  # Lowered MEAN_REVERSION_THRESHOLD 35→10p to prevent unfillable LIMITs when nearest swing is 30p from market
+VERSION = "6.20"  # Module #1: cancel LIMIT when H1 trend reverses; Module #3: early-exit positions on trend flip
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -83,7 +83,7 @@ MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
 ADX_STRONG_TREND = 40  # Trend following when ADX > 40
 ADX_RANGE = 25  # RSI reversal when ADX < 25
 
-MEAN_REVERSION_THRESHOLD = 10.0  # Max BO entry distance from swing level (pips); lowered from 35 to prevent unfillable LIMITs 30p above market
+MEAN_REVERSION_THRESHOLD = 35.0  # Max BO entry distance from swing level (pips)
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
 PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
@@ -112,13 +112,14 @@ class RSILiveTrader:
         self.total_checks = 0
         self.total_signals = 0
         self.total_trades = 0
+        self.total_exits_by_trend = 0
         self.trade_history = []
         
         # v5.4: ATR-based SL tracking per position
         self.position_sl_pips = {}  # {instrument: sl_pips_value}
         self._processed_bar = set()  # Track processed H1 bars → one signal per bar
         self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
-        self.pending_limits = {}  # {instrument: (order_id, placed_time)}
+        self.pending_limits = {}  # {instrument: {order_id, placed_at, direction}}
         self.exhausted_bo_levels = {}  # {instrument: [(entry_level, expiry_time)]} -- same-level refire guard
         
         # Setup signal handler
@@ -773,7 +774,11 @@ class RSILiveTrader:
                 self._save_trade(trade_record)
                 
                 if use_limit:
-                    self.pending_limits[instrument] = (response.order_id, datetime.now())
+                    self.pending_limits[instrument] = {
+                        'order_id': response.order_id,
+                        'placed_at': datetime.now(),
+                        'direction': direction,
+                    }
                     # Mark BO level as exhausted -- prevent re-entry at same level
                     if instrument not in self.exhausted_bo_levels:
                         self.exhausted_bo_levels[instrument] = []
@@ -801,8 +806,10 @@ class RSILiveTrader:
         """Cancel unfilled LIMIT older than 2 hours. Keep tracking if cancel fails."""
         if instrument not in self.pending_limits:
             return
-        order_id, placed_time = self.pending_limits[instrument]
-        if placed_time and (datetime.now() - placed_time).total_seconds() < 7200:
+        info = self.pending_limits[instrument]
+        order_id = info['order_id']
+        placed_at = info['placed_at']
+        if placed_at and (datetime.now() - placed_at).total_seconds() < 7200:
             return
         try:
             orders = self.fx.get_table(ForexConnect.ORDERS)
@@ -848,7 +855,84 @@ class RSILiveTrader:
                 del self.pending_limits[instrument]
         except Exception as e:
             logger.warning(f"{instrument}: Failed to cancel stale LIMIT {order_id}: {e} -- keeping tracking for retry")
-    
+
+    def _cancel_limit_by_invalid_signal(self, instrument):
+        """Cancel pending LIMIT if the H1 trend has reversed against the signal direction.
+        Prevents LIMITs from filling when market conditions no longer support the entry."""
+        if instrument not in self.pending_limits:
+            return
+        info = self.pending_limits[instrument]
+        direction = info['direction']
+        placed_at = info['placed_at']
+        if not placed_at:
+            return
+
+        df_signal = self.get_historical_data(instrument, 'H1', days=3)
+        if df_signal is None or len(df_signal) < 30:
+            return
+        closes = df_signal.tail(6)['Close'].values
+        first_close = closes[0]
+        above_first = sum(1 for c in closes[1:] if c > first_close)
+        recent_uptrend = above_first >= 4
+        recent_downtrend = above_first <= 2
+
+        should_cancel = False
+        reason = None
+        if direction == 'SHORT' and recent_uptrend:
+            should_cancel = True
+            reason = 'H1 trend flipped to UPTREND'
+        elif direction == 'LONG' and recent_downtrend:
+            should_cancel = True
+            reason = 'H1 trend flipped to DOWNTREND'
+
+        if not should_cancel:
+            return
+
+        logger.info(f"{instrument}: [SIGNAL EXPIRY] Pending SHORT LIMIT from {placed_at}: {reason} -- cancelling")
+        try:
+            orders = self.fx.get_table(ForexConnect.ORDERS)
+            if orders.size == 0:
+                del self.pending_limits[instrument]
+                return
+            cols = orders.get_row(0).columns
+            col_names = [cols.get(i).id for i in range(cols.size)]
+            oid_idx = col_names.index('order_id')
+            order_id = info['order_id']
+            found = False
+            for i in range(orders.size):
+                o = orders.get_row(i)
+                if str(o.get_cell(oid_idx)) == str(order_id):
+                    found = True
+                    offer_idx = col_names.index('offer_id')
+                    amt_idx = col_names.index('amount')
+                    bs_idx = col_names.index('buy_sell')
+                    rate_idx = col_names.index('rate')
+                    ofr_id = str(o.get_cell(offer_idx))
+                    accounts = self.fx.get_table(ForexConnect.ACCOUNTS)
+                    acct_id = accounts.get_row(0).account_id if accounts.size > 0 else ''
+                    request = self.fx.create_order_request(
+                        command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                        order_type=fxcorepy.Constants.Orders.LIMIT,
+                        OFFER_ID=ofr_id,
+                        ACCOUNT_ID=acct_id,
+                        ORDER_ID=str(order_id),
+                        AMOUNT=o.get_cell(amt_idx),
+                        BUY_SELL=o.get_cell(bs_idx),
+                        RATE=o.get_cell(rate_idx),
+                    )
+                    response = self.fx.send_request(request)
+                    if response:
+                        logger.info(f"{instrument}: Cancelled LIMIT {order_id}: {reason}")
+                        del self.pending_limits[instrument]
+                    else:
+                        logger.warning(f"{instrument}: Failed to cancel LIMIT {order_id}: no response")
+                    break
+            if not found:
+                del self.pending_limits[instrument]
+                logger.info(f"{instrument}: LIMIT {order_id} no longer exists at broker (filled/cancelled already) -- cleared tracking")
+        except Exception as e:
+            logger.warning(f"{instrument}: Error cancelling LIMIT by signal expiry: {e}")
+
     def check_signals(self):
         """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY with SESSION FILTER"""
         results = []
@@ -876,6 +960,7 @@ class RSILiveTrader:
             logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
             
             self._cancel_stale_limit(instrument)
+            self._cancel_limit_by_invalid_signal(instrument)
             
             # Check if a trade already executed this cycle (correlation filter for JPY pairs)
             if self._signal_fired_this_cycle:
@@ -891,8 +976,8 @@ class RSILiveTrader:
             
             # Check if pending LIMIT still active -- skip signal to avoid replacement
             if instrument in self.pending_limits:
-                _, pt = self.pending_limits[instrument]
-                if pt and (datetime.now() - pt).total_seconds() < 7200:
+                pl = self.pending_limits[instrument]
+                if pl['placed_at'] and (datetime.now() - pl['placed_at']).total_seconds() < 7200:
                     logger.info(f"{instrument}: Pending LIMIT still active -- skipping signal check")
                     results.append({'instrument': instrument, 'status': 'pending_limit'})
                     continue
@@ -1075,7 +1160,34 @@ class RSILiveTrader:
                     
                     # Save position snapshot
                     self._save_position_snapshot(position_record)
-                    
+
+                    # Trend-reversal early exit (Module #3): if H1 trend flipped against position, close
+                    position_direction = 'LONG' if direction > 0 else 'SHORT'
+                    trend_reversal = False
+                    trend_reason = None
+                    try:
+                        df_tr = self.get_historical_data(instrument, 'H1', days=3)
+                        if df_tr is not None and len(df_tr) >= 30:
+                            closes = df_tr.tail(6)['Close'].values
+                            first_close = closes[0]
+                            above_first = sum(1 for c in closes[1:] if c > first_close)
+                            if position_direction == 'SHORT' and above_first >= 4:
+                                trend_reversal = True
+                                trend_reason = 'H1 UPTREND against SHORT'
+                            elif position_direction == 'LONG' and above_first <= 2:
+                                trend_reversal = True
+                                trend_reason = 'H1 DOWNTREND against LONG'
+                    except Exception:
+                        pass
+
+                    if trend_reversal:
+                        logger.info(f"{instrument} [TID:{trade_id}]: TREND REVERSAL - {trend_reason} (P/L={pnl_pips:+.1f}p) - CLOSING EARLY")
+                        self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
+                        self.position_sl_pips.pop(trade_id, None)
+                        self.position_sl_pips.pop(instrument, None)
+                        self.total_exits_by_trend += 1
+                        continue
+
                     if pnl_pips >= TP_PIPS:
                         logger.info(f"{instrument} [TID:{trade_id}]: TP HIT +{pnl_pips:.1f} pips - CLOSING")
                         self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
@@ -1187,6 +1299,7 @@ class RSILiveTrader:
             'total_checks': self.total_checks,
             'total_signals': self.total_signals,
             'total_trades': self.total_trades,
+            'total_exits_by_trend': self.total_exits_by_trend,
             'account_balance': float(account.balance) if account else 0,
             'account_equity': float(account.equity) if account else 0,
             'open_positions': len(self.get_open_positions())
@@ -1203,6 +1316,7 @@ class RSILiveTrader:
         logger.info(f"Total Checks: {self.total_checks}")
         logger.info(f"Total Signals: {self.total_signals}")
         logger.info(f"Total Trades: {self.total_trades}")
+        logger.info(f"Trend Reversal Exits: {self.total_exits_by_trend}")
         logger.info(f"Balance: ${report['account_balance']:,.2f}")
         logger.info(f"Equity: ${report['account_equity']:,.2f}")
         logger.info(f"Open Positions: {report['open_positions']}")
@@ -1220,6 +1334,7 @@ class RSILiveTrader:
             'total_checks': self.total_checks,
             'total_signals': self.total_signals,
             'total_trades': self.total_trades,
+            'total_exits_by_trend': self.total_exits_by_trend,
             'final_balance': float(account.balance) if account else 0,
             'final_equity': float(account.equity) if account else 0,
             'trade_history': self.trade_history
@@ -1235,6 +1350,7 @@ class RSILiveTrader:
         logger.info(f"Total Checks: {self.total_checks}")
         logger.info(f"Total Signals: {self.total_signals}")
         logger.info(f"Total Trades: {self.total_trades}")
+        logger.info(f"Trend Reversal Exits: {self.total_exits_by_trend}")
         logger.info(f"Final Balance: ${final_report['final_balance']:,.2f}")
         logger.info(f"Final Equity: ${final_report['final_equity']:,.2f}")
         logger.info("="*60)
