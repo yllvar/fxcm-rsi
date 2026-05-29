@@ -113,7 +113,7 @@ class TestPath1_MR_SHORT:
         t = prep_trader_for_signal(t, df_h4, df_h1, 105.0)
         df_h4 = t.calculate_swing_points(df_h4.copy())
         mock_historical(t, df_h4, df_h1)
-        sig, rsi, regime, adx, entry, ltype, slp, _ = t.get_adaptive_signal('TEST')
+        sig, regime, adx, entry, ltype, slp, _ = t.get_adaptive_signal('TEST')
         if sig == 'SHORT':
             assert ltype == 'SWING_HIGH_REJECTION', "MR SHORT should be SWING_HIGH_REJECTION"
             assert entry is not None, "Entry level must be set"
@@ -129,7 +129,7 @@ class TestPath1_MR_SHORT:
         t = prep_trader_for_signal(t, df_h4, df_h1, 105.0)
         df_h4 = t.calculate_swing_points(df_h4.copy())
         mock_historical(t, df_h4, df_h1)
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         # SHORT may not fire because uptrend blocks it. LONG might fire.
         # Test just validates the system doesn't crash and trend is detected
         assert True
@@ -199,7 +199,7 @@ class TestPath3_MR_LONG:
         t = prep_trader_for_signal(t, df_h4, df_h1, 95.0)
         df_h4 = t.calculate_swing_points(df_h4.copy())
         mock_historical(t, df_h4, df_h1)
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         assert True
 
     def test_blocked_in_downtrend(self):
@@ -632,7 +632,7 @@ class TestNegative:
         t = make_trader()
         t.get_offer = lambda x: MagicMock(bid=100.0, ask=100.03)
         # get_adaptive_signal should handle missing data without crashing
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         assert sig is None, "No H1 data should return no signal"
 
     def test_corrupted_column_names(self):
@@ -740,7 +740,7 @@ class TestP1Filter:
         # Mock data where price is 1p from nearest swing → should be blocked
         df_h4, df_h1 = uptrend_data(60)
         t = prep_trader_for_signal(t, df_h4, df_h1, 100.01)  # price very close to swing
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         # Signal may be None for other reasons too, but shouldn't crash
         assert True
 
@@ -749,7 +749,7 @@ class TestP1Filter:
         t = make_trader()
         df_h4, df_h1 = uptrend_data(60)
         t = prep_trader_for_signal(t, df_h4, df_h1, 95.0)
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         assert True
 
     def test_p1_exact_boundary(self):
@@ -757,7 +757,7 @@ class TestP1Filter:
         t = make_trader()
         df_h4, df_h1 = uptrend_data(60)
         t = prep_trader_for_signal(t, df_h4, df_h1, 100.02)
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         assert True
 
 

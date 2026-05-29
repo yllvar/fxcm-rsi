@@ -63,10 +63,10 @@ PAIRS_CONFIG = {
     },
 }
 
-RSI_PERIOD = 14
+RSI_PERIOD = 14  # Retained as utility; no longer used in signal generation
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance
-VERSION = "79d"  # v79c + NY LONG block + JPY correlation guard
+VERSION = "79e"  # v79d + remove RSI gates (volume > 500 replaces noise filter)
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -160,7 +160,7 @@ class RSILiveTrader:
         logger.info(f"  - Fixed TP: {TP_PIPS} pips")
         logger.info(f"  - M5 break check: recent (≤3 bars) + volume > {M5_MIN_BREAK_VOLUME}")
         logger.info(f"  - Order type: MARKET only (no LIMIT)")
-        logger.info(f"  - Filters: H4 DI trend, H1 6-bar trend, P1 distance, RSI gates")
+        logger.info(f"  - Filters: H4 DI trend, H1 6-bar trend, P1 distance, M5 volume")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s")
         logger.info(f"VERSION: v{VERSION} - BO-Only (MR Removed)")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
@@ -534,7 +534,7 @@ class RSILiveTrader:
         Check: find most recent unbroken M5 swing in last 36 bars.
         If just broken (≤3 bars since break) with volume > M5_MIN_BREAK_VOLUME → signal.
         
-        Returns: (signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips, use_market_order)
+        Returns: (signal, regime, adx_value, entry_level, level_type, sl_pips, use_market_order)
         """
         logger.debug(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
         
@@ -544,7 +544,7 @@ class RSILiveTrader:
         # Get H4 data for ADX/DI and trend
         df_h4 = self.get_historical_data(instrument, 'H4', days=10)
         if df_h4 is None or len(df_h4) < 20:
-            return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
+            return None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
         
         df_h4 = self.calculate_adx(df_h4, 14)
         
@@ -569,9 +569,8 @@ class RSILiveTrader:
         # Get H1 data for RSI confirmation, ATR, and swing detection
         df_signal = self.get_historical_data(instrument, SIGNAL_TIMEFRAME, days=SIGNAL_DAYS)
         if df_signal is None or len(df_signal) < 30:
-            return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
+            return None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
         
-        df_signal = self.calculate_rsi(df_signal, RSI_PERIOD)
         df_signal = self.calculate_atr(df_signal, ATR_PERIOD)
         df_signal = self.calculate_swing_points(df_signal)
         
@@ -599,29 +598,22 @@ class RSILiveTrader:
         # Check if DI values are invalid
         if raw_plus_di is None or raw_minus_di is None or pd.isna(raw_plus_di) or pd.isna(raw_minus_di):
             logger.warning(f"{instrument}: [DI INVALID] DI values are NaN/None - skipping signal")
-            return None, None, 'INVALID_DI', adx_value, None, None, sl_pips, False
+            return None, 'INVALID_DI', adx_value, None, None, sl_pips, False
         
         plus_di = h4_previous['PLUS_DI'] if 'PLUS_DI' in h4_previous and not pd.isna(h4_previous['PLUS_DI']) else 0
         minus_di = h4_previous['MINUS_DI'] if 'MINUS_DI' in h4_previous and not pd.isna(h4_previous['MINUS_DI']) else 0
         
         if plus_di == 0 and minus_di == 0:
             logger.warning(f"{instrument}: [DI INVALID] Both DI values are 0 - skipping signal")
-            return None, None, 'INVALID_DI', adx_value, None, None, sl_pips, False
+            return None, 'INVALID_DI', adx_value, None, None, sl_pips, False
         
         logger.info(f"{instrument}: [DI] +DI={plus_di:.2f}, -DI={minus_di:.2f}")
-        
-        # Get current m15 bar for RSI
-        sig_current = df_signal.iloc[-1]
-        rsi_value = sig_current['RSI']
-        
-        if pd.isna(rsi_value):
-            return None, None, 'UNKNOWN', adx_value, None, None, sl_pips, False
         
         # Get current price from offer (use passed offer if available, avoid double API call)
         if offer is None:
             offer = self.get_offer(instrument)
         if offer is None:
-            return None, rsi_value, 'UNKNOWN', adx_value, None, None, sl_pips, False
+            return None, 'UNKNOWN', adx_value, None, None, sl_pips, False
         
         current_price = float(offer.bid)
         
@@ -634,19 +626,19 @@ class RSILiveTrader:
             dist_to_high_pips = abs(current_price - nearest_high_pre) / pip_mult
             if dist_to_high_pips < 2:
                 logger.info(f"{instrument}: P1 filtered - distance {dist_to_high_pips:.1f}p < 2p from high")
-                return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
+                return None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
         if nearest_low_pre is not None:
             dist_to_low_pips = abs(current_price - nearest_low_pre) / pip_mult
             if dist_to_low_pips < 2:
                 logger.info(f"{instrument}: P1 filtered - distance {dist_to_low_pips:.1f}p < 2p from low")
-                return None, None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
+                return None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
         
         # Check spread
         spread = (offer.ask - offer.bid) / pip_mult
         max_spread = PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0)
         if spread > max_spread * 2:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
-            return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips, False
+            return None, 'WIDE_SPREAD', adx_value, None, None, sl_pips, False
         
         # Get recent swing points from H1
         swing_high, swing_high_idx = self.get_recent_swing(df_signal, swing_type='high')
@@ -662,10 +654,9 @@ class RSILiveTrader:
         
         if swing_high is None or swing_low is None:
             logger.info(f"{instrument}: No swing points found, skipping")
-            return None, rsi_value, 'NO_SWING', adx_value, None, None, sl_pips, False
-        
-        logger.info(f"{instrument}: [SWING] High={swing_high:.5f}, Low={swing_low:.5f} ({swing_source})")
-        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}, RSI={rsi_value:.1f}")
+            return None, 'NO_SWING', adx_value, None, None, sl_pips, False
+
+        logger.info(f"{instrument}: [PRICE] Current={current_price:.5f}")
         
         # Determine regime (for logging only, not used for signal)
         if adx_value >= ADX_STRONG_TREND:
@@ -739,7 +730,7 @@ class RSILiveTrader:
             m15_high_broken = self._is_m15_high_broken(instrument, df_m5)
             
             # SHORT: find M5 swing low recently broken below
-            if not block_short and rsi_value is not None and not pd.isna(rsi_value) and rsi_value < 60:
+            if not block_short:
                 m5_lows = recent_m5[recent_m5['IsSwingLow'] == True]
                 for idx in reversed(m5_lows.index):
                     sw = m5_lows.loc[idx, 'SwingLow']
@@ -766,7 +757,7 @@ class RSILiveTrader:
                     break
             
             # LONG: find M5 swing high recently broken above
-            if not block_long and rsi_value is not None and not pd.isna(rsi_value) and rsi_value > 40 and not signal:
+            if not block_long and not signal:
                 m5_highs = recent_m5[recent_m5['IsSwingHigh'] == True]
                 for idx in reversed(m5_highs.index):
                     sw = m5_highs.loc[idx, 'SwingHigh']
@@ -796,9 +787,9 @@ class RSILiveTrader:
             logger.info(f"{instrument}: No signal")
         
         if signal:
-            logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f} rsi={rsi_value:.1f}")
+            logger.info(f"{instrument}: [SIGNAL] {signal} {level_type} entry={entry_level:.5f}")
         
-        return signal, rsi_value, regime, adx_value, entry_level, level_type, sl_pips, use_market_order
+        return signal, regime, adx_value, entry_level, level_type, sl_pips, use_market_order
     
     def get_open_positions(self, instrument=None):
         """Get open positions and pending orders"""
@@ -1003,10 +994,9 @@ class RSILiveTrader:
                 results.append({'instrument': instrument, 'status': 'has_position'})
                 continue
             
-            signal, rsi, regime, adx, entry_level, level_type, sl_pips, use_market_order = self.get_adaptive_signal(instrument, offer=offer)
+            signal, regime, adx, entry_level, level_type, sl_pips, use_market_order = self.get_adaptive_signal(instrument, offer=offer)
             
-            rsi_str = f"{rsi:.2f}" if rsi is not None else "N/A"
-            logger.info(f"{instrument}: ADX={adx:.1f} Regime={regime}, RSI={rsi_str}")
+            logger.info(f"{instrument}: ADX={adx:.1f} Regime={regime}")
             
             if signal is None:
                 if regime == 'WIDE_SPREAD' or regime == 'INVALID_DI':
@@ -1017,7 +1007,7 @@ class RSILiveTrader:
                     logger.info(f"{instrument}: RANGE mode but conditions not met, waiting")
                 else:
                     logger.info(f"{instrument}: Transition zone, waiting")
-                results.append({'instrument': instrument, 'status': 'waiting', 'regime': regime, 'adx': adx, 'rsi': rsi})
+                results.append({'instrument': instrument, 'status': 'waiting', 'regime': regime, 'adx': adx})
                 continue
             
             level_str = f"{entry_level:.5f} ({level_type})" if entry_level else "N/A"
@@ -1076,7 +1066,6 @@ class RSILiveTrader:
                     'instrument': instrument,
                     'status': 'executed',
                     'signal': signal,
-                    'rsi': rsi,
                     'regime': regime,
                     'adx': adx,
                     'order_id': order_id,
@@ -1437,7 +1426,7 @@ class RSILiveTrader:
         # Check 2: Run test signal for EUR/JPY
         logger.info("[CHECK 2] Running test signal check on EUR/JPY...")
         try:
-            test_signal, test_rsi, test_regime, test_adx, test_entry, test_level, test_sl_pips, _ = self.get_adaptive_signal('EUR/JPY')
+            test_signal, test_regime, test_adx, test_entry, test_level, test_sl_pips, _ = self.get_adaptive_signal('EUR/JPY')
             if test_signal is not None:
                 logger.info(f"[PASS] Test signal: {test_signal} at {test_entry}")
             else:

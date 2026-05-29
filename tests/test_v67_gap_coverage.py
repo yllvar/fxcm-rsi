@@ -114,21 +114,19 @@ class TestRSIGates:
     """Verify RSI gates actually block/allow signals with real data."""
 
     def test_mr_short_rsi_gate_passes_when_high(self):
-        """MR SHORT when RSI > 65 and price near swing_high."""
+        """SHORT signal when price breaks swing high (RSI gate removed in v79e)."""
         prices = [100 + i*0.15 + (1 if i % 5 == 0 else 0) for i in range(35)]
         t = setup_trader_for_signal(prices, bid_price=110.0)
-        sig, rsi, _, _, _, ltype, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, ltype, _, _ = t.get_adaptive_signal('TEST')
         if sig == 'SHORT':
-            assert rsi > 65, f"RSI {rsi:.1f} should be > 65 for MR SHORT"
             assert ltype in ('SWING_HIGH_REJECTION', 'SWING_LOW_BREAK')
 
     def test_mr_long_rsi_gate_passes_when_low(self):
-        """MR LONG when RSI < 35 and price near swing_low."""
+        """LONG signal when price breaks swing low (RSI gate removed in v79e)."""
         prices = [110 - i*0.15 - (1 if i % 5 == 0 else 0) for i in range(35)]
         t = setup_trader_for_signal(prices, bid_price=100.0)
-        sig, rsi, _, _, _, ltype, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, ltype, _, _ = t.get_adaptive_signal('TEST')
         if sig == 'LONG':
-            assert rsi < 35, f"RSI {rsi:.1f} should be < 35 for MR LONG"
             assert ltype in ('SWING_LOW_BOUNCE', 'SWING_HIGH_BREAK')
 
 
@@ -216,7 +214,7 @@ class TestPlaceOrder:
 class TestCorrelationFilter:
     """_signal_fired_this_cycle blocks subsequent pairs."""
 
-    def _make(self, sig=('SHORT', 70, 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True)):
+    def _make(self, sig=('SHORT', 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True)):
         t = base_trader()
         t.get_open_positions = MagicMock(return_value=[])
         t.get_adaptive_signal = MagicMock(return_value=sig)
@@ -259,7 +257,7 @@ class TestBarDedupTiming:
         t = base_trader()
         t.get_open_positions = MagicMock(return_value=[])
         t.get_adaptive_signal = MagicMock(
-            return_value=('SHORT', 70, 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
+            return_value=('SHORT', 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
         t.place_order = MagicMock(return_value='ORDER123')
         t.get_offer = MagicMock(return_value=make_mock_offer())
         return t
@@ -331,7 +329,7 @@ class TestCheckSignalsGuards:
             else ([{'instrument': 'EUR/JPY', 'direction': 'LONG'}] if a[0] == 'EUR/JPY'
             else [])))
         t.get_adaptive_signal = MagicMock(
-            return_value=('SHORT', 70, 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
+            return_value=('SHORT', 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
         t.place_order = MagicMock(return_value='ORDER123')
         t.get_offer = MagicMock(return_value=make_mock_offer())
         with patch('live_trading_production.datetime') as dt:
@@ -347,7 +345,7 @@ class TestCheckSignalsGuards:
         t = base_trader()
         t.get_open_positions = MagicMock(return_value=[])
         t.get_adaptive_signal = MagicMock(
-            return_value=('SHORT', 70, 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
+            return_value=('SHORT', 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
         t.place_order = MagicMock(return_value='ORDER123')
         t.get_offer = MagicMock(return_value=make_mock_offer())
         t.last_signal_time['EUR/JPY'] = datetime.now() - timedelta(minutes=5)
@@ -361,7 +359,7 @@ class TestCheckSignalsGuards:
         t = base_trader()
         t.get_open_positions = MagicMock(return_value=[])
         t.get_adaptive_signal = MagicMock(
-            return_value=('SHORT', 70, 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
+            return_value=('SHORT', 'RANGE', 20, 105.0, 'SWING_HIGH_REJECTION', 25, True))
         t.place_order = MagicMock(return_value=None)
         t.get_offer = MagicMock(return_value=make_mock_offer())
         with patch('live_trading_production.PAIRS', ['EUR/JPY']):
@@ -479,14 +477,14 @@ class TestP1Filter:
         """P1 filter does not crash — price far from swing allows signal check."""
         prices = [100 + i*0.15 for i in range(35)]
         t = self._make_signal_trader(prices, bid_price=120.0)
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         assert sig is None or sig in ('LONG', 'SHORT')
 
     def test_no_crash_when_price_at_swing(self):
         """P1 filter does not crash — price at swing level."""
         prices = [100 + i*0.15 for i in range(35)]
         t = self._make_signal_trader(prices, bid_price=105.0)
-        sig, _, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
+        sig, _, _, _, _, _, _ = t.get_adaptive_signal('TEST')
         assert sig is None or sig in ('LONG', 'SHORT')
 
 
