@@ -66,7 +66,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14  # Retained as utility; no longer used in signal generation
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance
-VERSION = "79e"  # v79d + remove RSI gates (volume > 500 replaces noise filter)
+VERSION = "79f"  # v79e + remove H4 DI (M15 filter handles trend direction)
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -83,7 +83,7 @@ ADX_RANGE = 25  # RSI reversal when ADX < 25
 
 MEAN_REVERSION_THRESHOLD = 35.0  # Max BO entry distance from swing level (pips)
 
-TREND_FILTER = 'h4_di'  # Trend filter mode: 'h1_6bar' (6-bar H1 close), 'h4_di' (H4 DI cross), 'consensus' (both)
+TREND_FILTER = 'none'  # v79f: H4 DI removed, M15 filter handles trend
 DI_THRESHOLD = 3.0  # Minimum DI+/DI- difference to confirm H4 trend direction
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
@@ -536,36 +536,14 @@ class RSILiveTrader:
         
         Returns: (signal, regime, adx_value, entry_level, level_type, sl_pips, use_market_order)
         """
-        logger.debug(f"{instrument}: [HYBRID v{VERSION}] get_adaptive_signal called")
+        logger.debug(f"{instrument}: [v{VERSION}] get_adaptive_signal called")
         
         pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
         breakout_conf = PAIRS_CONFIG.get(instrument, {}).get('breakout_conf_pips', BREAKOUT_CONFIRMATION_PIPS)
         
-        # Get H4 data for ADX/DI and trend
-        df_h4 = self.get_historical_data(instrument, 'H4', days=10)
-        if df_h4 is None or len(df_h4) < 20:
-            return None, 'UNKNOWN', 0, None, None, MIN_SL_PIPS, False
-        
-        df_h4 = self.calculate_adx(df_h4, 14)
-        
-        # H4 DI directional preference -- blocking filter for BO signals
-        di_pos = df_h4['DI+'].iloc[-1] if 'DI+' in df_h4.columns else 0
-        di_neg = df_h4['DI-'].iloc[-1] if 'DI-' in df_h4.columns else 0
-        di_valid = not (pd.isna(di_pos) or pd.isna(di_neg) or di_pos == 0 or di_neg == 0)
-        if di_valid:
-            h4_di_bullish = di_pos > di_neg
-        else:
-            h4_di_bullish = False  # Don't filter if DI data is invalid
-
-        # Determine block_short/block_long from H4 DI trend
-        if di_valid:
-            block_short = not h4_di_bullish  # Only allow SHORT when H4 is bearish
-            block_long = h4_di_bullish       # Only allow LONG when H4 is bullish
-            if abs(di_pos - di_neg) < DI_THRESHOLD:
-                block_short = block_long = False  # Below threshold — don't block
-        else:
-            block_short = block_long = False
-        
+        # H4 DI removed in v79f — M15 4h filter handles trend direction (structural, not indicator)
+        block_short = False
+        block_long = False
         # Get H1 data for RSI confirmation, ATR, and swing detection
         df_signal = self.get_historical_data(instrument, SIGNAL_TIMEFRAME, days=SIGNAL_DAYS)
         if df_signal is None or len(df_signal) < 30:
@@ -587,27 +565,7 @@ class RSILiveTrader:
         else:
             logger.warning(f"{instrument}: [ATR] ATR unavailable - SL fixed at {MIN_SL_PIPS}p")
         
-        # Get current H4 bar (previous) for ADX/DI
-        h4_previous = df_h4.iloc[-2]
-        adx_value = h4_previous['ADX'] if not pd.isna(h4_previous['ADX']) else 0
-        
-        # Get DI values
-        raw_plus_di = h4_previous.get('PLUS_DI', None)
-        raw_minus_di = h4_previous.get('MINUS_DI', None)
-        
-        # Check if DI values are invalid
-        if raw_plus_di is None or raw_minus_di is None or pd.isna(raw_plus_di) or pd.isna(raw_minus_di):
-            logger.warning(f"{instrument}: [DI INVALID] DI values are NaN/None - skipping signal")
-            return None, 'INVALID_DI', adx_value, None, None, sl_pips, False
-        
-        plus_di = h4_previous['PLUS_DI'] if 'PLUS_DI' in h4_previous and not pd.isna(h4_previous['PLUS_DI']) else 0
-        minus_di = h4_previous['MINUS_DI'] if 'MINUS_DI' in h4_previous and not pd.isna(h4_previous['MINUS_DI']) else 0
-        
-        if plus_di == 0 and minus_di == 0:
-            logger.warning(f"{instrument}: [DI INVALID] Both DI values are 0 - skipping signal")
-            return None, 'INVALID_DI', adx_value, None, None, sl_pips, False
-        
-        logger.info(f"{instrument}: [DI] +DI={plus_di:.2f}, -DI={minus_di:.2f}")
+        adx_value = 0  # H4 DI removed in v79f
         
         # Get current price from offer (use passed offer if available, avoid double API call)
         if offer is None:
