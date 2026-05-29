@@ -66,7 +66,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance
-VERSION = "6.29"  # v78: M5 swing break as primary signal, direct MARKET entry, no H1 breakout, no pending
+VERSION = "79d"  # v79c + NY LONG block + JPY correlation guard
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -711,7 +711,20 @@ class RSILiveTrader:
         # v78: M5 swing break as primary signal — direct MARKET entry
         # No H1 breakout, no pending system. Breaks detected immediately.
         use_market_order = False
-        
+
+        # NY LONG block (proven unprofitable: -3,760 pips in 1.3yr backtest)
+        from datetime import datetime, timezone
+        current_session = 'CLOSED'
+        utc_hour = datetime.now(timezone.utc).hour
+        if 0 <= utc_hour < 8:
+            current_session = 'TOKYO'
+        elif 8 <= utc_hour < 13:
+            current_session = 'LONDON'
+        elif 13 <= utc_hour < 21:
+            current_session = 'NY'
+        if current_session == 'NY':
+            block_long = True
+            logger.info(f"{instrument}: [SESSION] NY 21:00-05:00 MYT — blocking LONG")
         try:
             df_m5 = self.get_historical_data(instrument, 'm5', days=1)
         except Exception:
@@ -1052,6 +1065,13 @@ class RSILiveTrader:
                 self.last_signal_time[instrument] = datetime.now()
                 self.position_sl_pips[instrument] = sl_pips
                 self.total_signals += 1
+
+                # JPY correlation guard: cooldown ALL JPY pairs when any JPY fires
+                if 'JPY' in instrument:
+                    for p in PAIRS:
+                        if 'JPY' in p and p != instrument:
+                            self.last_signal_time[p] = datetime.now()
+                            logger.info(f"{p}: [JPY CORRELATION] Cooldown set (correlated to {instrument})")
                 results.append({
                     'instrument': instrument,
                     'status': 'executed',
