@@ -257,15 +257,15 @@ class SessionOpenBreakTrader:
             account = accounts.get_row(0)
             buy_sell = fxcorepy.Constants.BUY if direction == 'LONG' else fxcorepy.Constants.SELL
             request = self.fx.create_order_request(
-                fxcorepy.Constants.Orders.MARKET_OPEN,
-                account=account,
-                offer=offer,
-                buy_sell=buy_sell,
-                amount=str(amount),
-                stop_rate=str(round(sl_price, 5)),
-                stop_range=str(round(abs(entry_price - sl_price), 5)),
-                limit_rate=str(round(tp_price, 5)),
-                limit_range=str(round(abs(tp_price - entry_price), 5)),
+                command=fxcorepy.Constants.Commands.CREATE_ORDER,
+                order_type=fxcorepy.Constants.Orders.MARKET_OPEN,
+                OFFER_ID=str(offer.offer_id),
+                ACCOUNT_ID=str(account.account_id),
+                BUY_SELL=buy_sell,
+                AMOUNT=str(amount),
+                RATE=str(round(entry_price, 5)),
+                RATE_STOP=str(round(sl_price, 5)),
+                RATE_LIMIT=str(round(tp_price, 5)),
             )
             response = self.fx.send_request(request)
             order_id = None
