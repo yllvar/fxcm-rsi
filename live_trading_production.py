@@ -337,7 +337,14 @@ class SessionOpenBreakTrader:
 
     def start_session(self, prices, session_name):
         self.session_dates[session_name] = datetime.utcnow().date()
-        self.open_time[session_name] = datetime.utcnow()
+        # Calculate the correct open time based on session start time
+        now = datetime.utcnow()
+        sess = SESSIONS[session_name]
+        open_time = datetime(now.year, now.month, now.day, sess['start'], 0, 0)
+        # If the session started yesterday (e.g., TOKYO starts at 0:00), adjust
+        if now.hour < sess['start']:
+            open_time = open_time - timedelta(days=1)
+        self.open_time[session_name] = open_time
         for pair in PAIRS:
             key = f"{pair}_{session_name}"
             price = prices.get(pair)
@@ -751,8 +758,11 @@ class SessionOpenBreakTrader:
                     sess = SESSIONS[session_name]
                     logger.info(f"Checking {session_name}: start={sess['start']}, end={sess['end']}, now.hour={now.hour}")
                     if sess['start'] <= now.hour < sess['end']:
-                        logger.info(f"Session {session_name} already open at startup")
-                        self.start_session(prices, session_name)
+                        if session_name not in self.open_time:
+                            logger.info(f"Session {session_name} already open at startup")
+                            self.start_session(prices, session_name)
+                        else:
+                            logger.info(f"Session {session_name} already open (tracked)")
             else:
                 logger.info("No prices available at startup")
             while self.is_running:
