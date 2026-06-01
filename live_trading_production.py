@@ -549,11 +549,19 @@ class SessionOpenBreakTrader:
             bars_since_open = int((now - ref).total_seconds() / 300)
             in_entry_window = bars_since_open <= ENTRY_BARS
             logger.info(f"{pair} {session_name}: ref_price={ref_price:.5f}, bid={bid:.5f}, ask={ask:.5f}, high_pips={high_pips:.1f}, low_pips={low_pips:.1f}, bars_since_open={bars_since_open}, in_entry_window={in_entry_window}, first_entry={session_state['first_entry']}")
-            if not session_state['first_entry'] and in_entry_window:
-                if high_pips >= ENTRY_PIPS:
+            if not session_state['first_entry']:
+                if in_entry_window and high_pips >= ENTRY_PIPS:
                     direction = 'LONG'
                     entry_price = bid
-                elif low_pips >= ENTRY_PIPS:
+                elif in_entry_window and low_pips >= ENTRY_PIPS:
+                    direction = 'SHORT'
+                    entry_price = ask
+                elif not in_entry_window and high_pips >= ENTRY_PIPS:
+                    # Allow entry even after entry window if breakout occurs
+                    direction = 'LONG'
+                    entry_price = bid
+                elif not in_entry_window and low_pips >= ENTRY_PIPS:
+                    # Allow entry even after entry window if breakout occurs
                     direction = 'SHORT'
                     entry_price = ask
             elif session_state['first_entry'] and session_state['reentry_count'] < MAX_REENTRIES:
