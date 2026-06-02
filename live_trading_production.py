@@ -266,15 +266,16 @@ class SessionOpenBreakTrader:
                 
                 if history is not None and len(history) > 0:
                     # Convert to M1 bars
+                    # history is a numpy array with columns: Time, BidOpen, BidHigh, BidLow, BidClose, AskOpen, AskHigh, AskLow, AskClose, TickQty
                     m1_bars = []
                     for i in range(len(history)):
                         bar = {
-                            'time': history[i].time,
-                            'open': history[i].bid_open,
-                            'high': history[i].bid_high,
-                            'low': history[i].bid_low,
-                            'close': history[i].bid_close,
-                            'volume': history[i].tickqty
+                            'time': history[i][0],  # Time
+                            'open': history[i][1],  # BidOpen
+                            'high': history[i][2],  # BidHigh
+                            'low': history[i][3],   # BidLow
+                            'close': history[i][4], # BidClose
+                            'volume': history[i][9] # TickQty
                         }
                         m1_bars.append(bar)
                     
