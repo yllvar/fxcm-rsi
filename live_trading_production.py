@@ -681,6 +681,9 @@ class SessionOpenBreakTrader:
                 elif current_price < swing_low:
                     m5_signal = 'SHORT'
             
+            # Debug logging for M5 swing break
+            logger.info(f"{pair}: M5 swing: current={current_price:.5f}, swing_high={swing_high:.5f}, swing_low={swing_low:.5f}, volume_ok={volume_ok}, m5_signal={m5_signal}")
+            
             # Layer 7: M15 4h swing filter
             m15_low_broken = self._is_m15_low_broken(pair, current_price)
             m15_high_broken = self._is_m15_high_broken(pair, current_price)
