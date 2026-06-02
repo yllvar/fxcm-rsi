@@ -923,9 +923,19 @@ class SessionOpenBreakTrader:
         logger.info(f"Strategy: M5 Swing Break + M15 4h Trend Confirmation")
         logger.info(f"Loop interval: {CHECK_INTERVAL} seconds")
         
+        # Track last data refresh time
+        last_data_refresh = datetime.utcnow()
+        DATA_REFRESH_INTERVAL = 60  # Refresh data every 60 seconds
+        
         while self.is_running:
             try:
                 now = datetime.utcnow()
+                
+                # Periodically refresh historical data (when streaming is unavailable)
+                if (now - last_data_refresh).total_seconds() >= DATA_REFRESH_INTERVAL:
+                    logger.info("Refreshing historical data...")
+                    self._fetch_historical_data()
+                    last_data_refresh = now
                 
                 # Get current prices
                 prices = {}
