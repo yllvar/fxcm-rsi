@@ -287,6 +287,7 @@ class SessionOpenBreakTrader:
                         latest = m1_bars[-1]
                         self.m1_bid[pair] = latest['close']
                         self.m1_ask[pair] = latest['close'] + 0.03  # Assume 3 pip spread
+                        logger.info(f"Updated prices for {pair}: bid={self.m1_bid[pair]:.5f}, ask={self.m1_ask[pair]:.5f}")
             except Exception as e:
                 logger.error(f"Error fetching historical data for {pair}: {e}")
 
