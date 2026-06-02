@@ -660,7 +660,9 @@ class SessionOpenBreakTrader:
             # Layer 6: M5 swing break detection
             m5_bars = self._get_m5_bars(pair, 50)
             if len(m5_bars) < 10:
+                logger.info(f"{pair}: Not enough M5 bars ({len(m5_bars)} < 10)")
                 return None, None, None, None, None, None
+            logger.info(f"{pair}: M5 bars OK ({len(m5_bars)} bars)")
             
             # Find nearest M5 swing high/low in last 3 bars
             recent_m5 = m5_bars[-3:]
