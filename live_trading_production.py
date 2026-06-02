@@ -562,8 +562,14 @@ class SessionOpenBreakTrader:
         
         swing_low_price = swing_low['low']
         
-        # Check if any subsequent bar has low < swing_low_price
-        for bar in m15_bars:
+        # Find the index of the swing bar
+        try:
+            swing_idx = m15_bars.index(swing_low)
+        except ValueError:
+            return True  # Swing bar not found, allow trade
+        
+        # Check if any bar AFTER the swing bar has low < swing_low_price
+        for bar in m15_bars[swing_idx + 1:]:
             if bar['low'] < swing_low_price:
                 return True  # Broken
         
@@ -582,8 +588,14 @@ class SessionOpenBreakTrader:
         
         swing_high_price = swing_high['high']
         
-        # Check if any subsequent bar has high > swing_high_price
-        for bar in m15_bars:
+        # Find the index of the swing bar
+        try:
+            swing_idx = m15_bars.index(swing_high)
+        except ValueError:
+            return True  # Swing bar not found, allow trade
+        
+        # Check if any bar AFTER the swing bar has high > swing_high_price
+        for bar in m15_bars[swing_idx + 1:]:
             if bar['high'] > swing_high_price:
                 return True  # Broken
         
@@ -599,14 +611,15 @@ class SessionOpenBreakTrader:
             
             bid = prices[pair]['bid']
             ask = prices[pair]['ask']
-            current_price = (bid + ask) / 2
+            # Use bid price for break detection (more conservative)
+            # This avoids false signals from spread inflation
+            current_price = bid
             
             # Layer 1: H4 ADX/DI filter
             h4_bars = self._get_h4_bars(pair, 24)
             if len(h4_bars) < 14:
-                logger.info(f"{pair}: Not enough H4 bars ({len(h4_bars)} < 14)")
+                logger.debug(f"{pair}: Not enough H4 bars ({len(h4_bars)} < 14)")
                 return None, None, None, None, None, None
-            logger.info(f"{pair}: H4 bars OK ({len(h4_bars)} bars)")
             
             h4_df = pd.DataFrame(h4_bars)
             h4_high = pd.Series([bar['high'] for bar in h4_bars])
@@ -660,9 +673,8 @@ class SessionOpenBreakTrader:
             # Layer 6: M5 swing break detection
             m5_bars = self._get_m5_bars(pair, 50)
             if len(m5_bars) < 10:
-                logger.info(f"{pair}: Not enough M5 bars ({len(m5_bars)} < 10)")
+                logger.debug(f"{pair}: Not enough M5 bars ({len(m5_bars)} < 10)")
                 return None, None, None, None, None, None
-            logger.info(f"{pair}: M5 bars OK ({len(m5_bars)} bars)")
             
             # Find nearest M5 swing high/low in last 3 bars
             recent_m5 = m5_bars[-3:]
@@ -681,8 +693,9 @@ class SessionOpenBreakTrader:
                 elif current_price < swing_low:
                     m5_signal = 'SHORT'
             
-            # Debug logging for M5 swing break
-            logger.info(f"{pair}: M5 swing: current={current_price:.5f}, swing_high={swing_high:.5f}, swing_low={swing_low:.5f}, volume_ok={volume_ok}, m5_signal={m5_signal}")
+            # Debug logging for M5 swing break (only when signal detected)
+            if m5_signal is not None:
+                logger.info(f"{pair}: M5 swing break: current={current_price:.5f}, swing_high={swing_high:.5f}, swing_low={swing_low:.5f}, m5_signal={m5_signal}")
             
             # Layer 7: M15 4h swing filter
             m15_low_broken = self._is_m15_low_broken(pair, current_price)
@@ -796,6 +809,20 @@ class SessionOpenBreakTrader:
     def get_offer(self, pair):
         """Get offer for a pair."""
         return self.offers.get(pair)
+    
+    def _get_current_prices(self, pair):
+        """Get current bid/ask prices from FXCM offers table."""
+        try:
+            offer = self.offers.get(pair)
+            if offer:
+                # offer is a row from the offers table
+                # Get bid and ask columns
+                bid = float(offer.get_cell(3))  # bid column
+                ask = float(offer.get_cell(4))  # ask column
+                return bid, ask
+        except Exception:
+            pass
+        return None, None
 
     def check_entries(self, prices, now):
         """Check for new entry signals using v79 strategy."""
@@ -809,9 +836,8 @@ class SessionOpenBreakTrader:
             if self._has_position_for_pair(pair):
                 continue
             
-            # Log prices for debugging
-            if pair in prices:
-                logger.info(f"CHECK {pair}: bid={prices[pair]['bid']:.5f}, ask={prices[pair]['ask']:.5f}")
+            # Log prices for debugging (only when signal detected)
+            # Removed to reduce noise - will log in signal generation instead
             
             # Get signal
             signal, rsi, current_price, bid, ask, m5_signal = self._get_adaptive_signal(pair, prices)
@@ -860,17 +886,27 @@ class SessionOpenBreakTrader:
         for pos_key in list(self.positions.keys()):
             pos = self.positions[pos_key]
             pair = pos['pair']
-            price = prices.get(pair)
-            if not price:
-                continue
             
-            bid = price['bid']
-            ask = price['ask']
+            # Get real-time prices from FXCM offers table (not stale historical data)
+            # This ensures SL/TP are checked against current market prices
+            real_bid, real_ask = self._get_current_prices(pair)
+            if real_bid is None or real_ask is None:
+                # Fallback to historical prices if real-time unavailable
+                price = prices.get(pair)
+                if not price:
+                    continue
+                bid = price['bid']
+                ask = price['ask']
+            else:
+                bid = real_bid
+                ask = real_ask
+            
             direction = pos['direction']
             sl = pos['sl']
             tp = pos['tp']
             entry = pos['entry']
             
+            # Check if SL or TP is hit
             hit_sl = (direction == 'LONG' and bid <= sl) or (direction == 'SHORT' and ask >= sl)
             hit_tp = (direction == 'LONG' and ask >= tp) or (direction == 'SHORT' and bid <= tp)
             
