@@ -555,18 +555,18 @@ class SessionOpenBreakTrader:
             if not session_state['first_entry']:
                 if in_entry_window and high_pips >= ENTRY_PIPS:
                     direction = 'LONG'
-                    entry_price = bid
+                    entry_price = ask  # Buy at ask price
                 elif in_entry_window and low_pips >= ENTRY_PIPS:
                     direction = 'SHORT'
-                    entry_price = ask
+                    entry_price = bid  # Sell at bid price
                 elif not in_entry_window and high_pips >= ENTRY_PIPS:
                     # Allow entry even after entry window if breakout occurs
                     direction = 'LONG'
-                    entry_price = bid
+                    entry_price = ask  # Buy at ask price
                 elif not in_entry_window and low_pips >= ENTRY_PIPS:
                     # Allow entry even after entry window if breakout occurs
                     direction = 'SHORT'
-                    entry_price = ask
+                    entry_price = bid  # Sell at bid price
             elif session_state['first_entry'] and session_state['reentry_count'] < MAX_REENTRIES:
                 if session_state['direction'] == 'LONG':
                     dist_below = (ref_price - ask) / PIP_MULT
@@ -574,14 +574,14 @@ class SessionOpenBreakTrader:
                         self._set_session_state(pair, session_name, 'pulled_back', True)
                     elif session_state['pulled_back'] and high_pips >= REENTRY_BREAK_PIPS:
                         direction = 'LONG'
-                        entry_price = bid
+                        entry_price = ask  # Buy at ask price
                 else:
                     dist_above = (bid - ref_price) / PIP_MULT
                     if not session_state['pulled_back'] and dist_above <= PULLBACK_PIPS:
                         self._set_session_state(pair, session_name, 'pulled_back', True)
                     elif session_state['pulled_back'] and low_pips >= REENTRY_BREAK_PIPS:
                         direction = 'SHORT'
-                        entry_price = ask
+                        entry_price = bid  # Sell at bid price
             if direction is None:
                 continue
             prob, should_enter, th = self._compute_confidence_score(pair, session_name, direction)
