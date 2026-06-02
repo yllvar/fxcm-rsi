@@ -689,7 +689,7 @@ class SessionOpenBreakTrader:
             
             # Debug logging
             if m5_signal is not None:
-                logger.debug(f"{pair} signal: m5={m5_signal}, signal={signal}, "
+                logger.info(f"{pair} signal: m5={m5_signal}, signal={signal}, "
                            f"block_long={block_long}, block_short={block_short}, "
                            f"rsi={rsi:.1f}, m15_low_broken={m15_low_broken}, m15_high_broken={m15_high_broken}")
             
