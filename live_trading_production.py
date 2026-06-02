@@ -260,8 +260,8 @@ class SessionOpenBreakTrader:
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,
                 order_type=fxcorepy.Constants.Orders.MARKET_OPEN,
-                OFFER_ID=str(offer.offer_id),
-                ACCOUNT_ID=str(account.account_id),
+                OFFER_ID=offer.offer_id,
+                ACCOUNT_ID=account.account_id,
                 BUY_SELL=buy_sell,
                 AMOUNT=amount,
                 RATE=entry_price,
