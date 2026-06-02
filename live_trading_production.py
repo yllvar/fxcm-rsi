@@ -269,8 +269,11 @@ class SessionOpenBreakTrader:
             order_id = None
             try:
                 order_id = str(response.get_field('OrderID'))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.error(f"Failed to get OrderID from response: {e}")
+                logger.error(f"Response type: {type(response)}")
+                if hasattr(response, '__dict__'):
+                    logger.error(f"Response dict: {response.__dict__}")
             logger.info(f"ORDER {'BUY' if direction == 'LONG' else 'SELL'} {pair} "
                         f"@{entry_price:.5f} SL={sl_price:.5f} TP={tp_price:.5f} "
                         f"amt={amount} id={order_id}")
