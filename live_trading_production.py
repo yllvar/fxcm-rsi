@@ -355,8 +355,9 @@ class SessionOpenBreakTrader:
                 ask = price['ask']
                 ref = (bid + ask) / 2
                 logger.info(f"SESSION {session_name} {pair}: ref={ref:.5f} bid={bid:.5f} ask={ask:.5f}")
-                # Store session-open price for breakout detection
-                self._set_session_state(pair, session_name, 'open_price', ref)
+                # Reset session state for new session
+                self.session_states[key] = {'first_entry': False, 'pulled_back': False,
+                                             'reentry_count': 0, 'direction': None, 'open_price': ref}
 
     def _compute_session_regime(self, prices, session_name):
         from src.core.data import fetch_fxcm_data
