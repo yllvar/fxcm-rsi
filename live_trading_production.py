@@ -242,9 +242,12 @@ class SessionOpenBreakTrader:
 
     def _open_fxcm_position(self, pair, direction, entry_price, sl_price, tp_price, amount=None):
         if amount is None:
-            from src.analysis.confidence import size_multiplier
-            mult = size_multiplier(self.last_scores.get(pair, SCORE_FALLBACK))
-            amount = max(int(TRADE_AMOUNT * mult), 1000)
+            try:
+                from src.analysis.confidence import size_multiplier
+                mult = size_multiplier(self.last_scores.get(pair, SCORE_FALLBACK))
+                amount = max(int(TRADE_AMOUNT * mult), 1000)
+            except Exception:
+                amount = TRADE_AMOUNT
         try:
             offer = self.get_offer(pair)
             if not offer:
@@ -360,9 +363,9 @@ class SessionOpenBreakTrader:
                                              'reentry_count': 0, 'direction': None, 'open_price': ref}
 
     def _compute_session_regime(self, prices, session_name):
-        from src.core.data import fetch_fxcm_data
         for pair in PAIRS:
             try:
+                from src.core.data import fetch_fxcm_data
                 df = fetch_fxcm_data(self.fx, pair, 'M5', days=1)
                 if df is not None and len(df) >= 30:
                     regime = self.regime_filter.predict(df, pair)
@@ -447,17 +450,20 @@ class SessionOpenBreakTrader:
             entry = price['bid']
             sl = entry + 8 * PIP_MULT
             tp = entry - 10 * PIP_MULT
-            from src.analysis.confidence import compute_score
-            m5 = self.m5_cache.get(pair)
-            if m5 is not None and len(m5) >= 30:
-                from src.analysis.features import build_feature_vector
-                pair_id = PAIRS.index(pair)
-                feats, _ = build_feature_vector(m5, pair_id)
-                feat_row = feats[-1]
-                if not np.any(np.isnan(feat_row)):
-                    prob = compute_score(feat_row)
-                    if prob < 0.55:
-                        continue
+            try:
+                from src.analysis.confidence import compute_score
+                m5 = self.m5_cache.get(pair)
+                if m5 is not None and len(m5) >= 30:
+                    from src.analysis.features import build_feature_vector
+                    pair_id = PAIRS.index(pair)
+                    feats, _ = build_feature_vector(m5, pair_id)
+                    feat_row = feats[-1]
+                    if not np.any(np.isnan(feat_row)):
+                        prob = compute_score(feat_row)
+                        if prob < 0.55:
+                            continue
+            except Exception:
+                pass
             amount = TRADE_AMOUNT
             order_id = self._open_fxcm_position(pair, 'SHORT', entry, sl, tp, amount)
             self.positions[pos_key] = {
@@ -472,12 +478,15 @@ class SessionOpenBreakTrader:
         """Compute P(win) using logistic regression (Tier 4).
         Returns (prob, enter_bool, threshold_used).
         """
-        from src.analysis.confidence import compute_score
+        try:
+            from src.analysis.confidence import compute_score
+        except Exception:
+            return SCORE_FALLBACK, True, self.dynamic_thresholds.get(pair, 0.65)
         th = self.dynamic_thresholds.get(pair, 0.65)
         m5_df = self.m5_cache.get(pair)
         if m5_df is None or len(m5_df) < 50:
-            from src.core.data import fetch_fxcm_data
             try:
+                from src.core.data import fetch_fxcm_data
                 m5_df = fetch_fxcm_data(self.fx, pair, 'M5', days=1)
                 if m5_df is not None and len(m5_df) >= 50:
                     self.m5_cache[pair] = m5_df.tail(50)
@@ -633,9 +642,9 @@ class SessionOpenBreakTrader:
         active_session = self.get_active_session(now)
         if not active_session:
             return
-        from src.core.data import fetch_fxcm_data
         for pair in PAIRS:
             try:
+                from src.core.data import fetch_fxcm_data
                 df = fetch_fxcm_data(self.fx, pair, 'M5', days=1)
                 if df is not None and len(df) >= 30:
                     regime = self.regime_filter.predict(df, pair)
