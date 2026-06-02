@@ -256,24 +256,20 @@ class SessionOpenBreakTrader:
                 return None
             account = accounts.get_row(0)
             buy_sell = fxcorepy.Constants.BUY if direction == 'LONG' else fxcorepy.Constants.SELL
-            # Try TRUE_MARKET_OPEN - true market order without RATE parameter
+            # Use MARKET_OPEN with RATE, RATE_STOP, RATE_LIMIT (matching live_swing_break.py)
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,
-                order_type=fxcorepy.Constants.Orders.TRUE_MARKET_OPEN,
+                order_type=fxcorepy.Constants.Orders.MARKET_OPEN,
                 OFFER_ID=str(offer.offer_id),
                 ACCOUNT_ID=str(account.account_id),
                 BUY_SELL=buy_sell,
-                AMOUNT=str(amount),
+                AMOUNT=amount,
+                RATE=entry_price,
+                RATE_STOP=sl_price,
+                RATE_LIMIT=tp_price,
             )
             response = self.fx.send_request(request)
-            order_id = None
-            try:
-                order_id = str(response.get_field('OrderID'))
-            except Exception as e:
-                logger.error(f"Failed to get OrderID from response: {e}")
-                logger.error(f"Response type: {type(response)}")
-                if hasattr(response, '__dict__'):
-                    logger.error(f"Response dict: {response.__dict__}")
+            order_id = response.order_id if response else None
             logger.info(f"ORDER {'BUY' if direction == 'LONG' else 'SELL'} {pair} "
                         f"@{entry_price:.5f} SL={sl_price:.5f} TP={tp_price:.5f} "
                         f"amt={amount} id={order_id}")
