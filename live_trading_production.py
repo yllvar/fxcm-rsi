@@ -290,22 +290,26 @@ class SessionOpenBreakTrader:
             try:
                 offer = self.get_offer(pair)
                 if not offer:
+                    logger.error(f"CLOSE FAILED {pair}: no offer")
                     return False
                 accounts = self.fx.get_table(ForexConnect.ACCOUNTS)
                 if accounts.size == 0:
+                    logger.error(f"CLOSE FAILED {pair}: no account")
                     return False
                 account = accounts.get_row(0)
                 direction = pos['direction']
-                buy_sell = fxcorepy.Constants.BUY if direction == 'SHORT' else fxcorepy.Constants.SELL
+                # For closing a LONG position, we SELL. For closing a SHORT position, we BUY.
+                buy_sell = fxcorepy.Constants.SELL if direction == 'LONG' else fxcorepy.Constants.BUY
                 amount = str(pos['amount'])
                 request = self.fx.create_order_request(
-                    ForexConnect.Orders.CREATE_MARKET_ORDER,
-                    account=account,
-                    offer=offer,
-                    buy_sell=buy_sell,
-                    amount=amount,
+                    command=fxcorepy.Constants.Commands.CREATE_ORDER,
+                    order_type=fxcorepy.Constants.Orders.TRUE_MARKET_CLOSE,
+                    OFFER_ID=str(offer.offer_id),
+                    ACCOUNT_ID=str(account.account_id),
+                    BUY_SELL=buy_sell,
+                    AMOUNT=amount,
                 )
-                self.fx.send_request(request)
+                response = self.fx.send_request(request)
                 logger.info(f"CLOSE {pair} {direction} amt={amount}")
             except Exception as e:
                 logger.error(f"CLOSE FAILED {pair}: {e}")
