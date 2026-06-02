@@ -594,6 +594,7 @@ class SessionOpenBreakTrader:
         try:
             # Get current prices
             if pair not in prices:
+                logger.info(f"{pair}: No prices in dict")
                 return None, None, None, None, None, None
             
             bid = prices[pair]['bid']
@@ -603,6 +604,7 @@ class SessionOpenBreakTrader:
             # Layer 1: H4 ADX/DI filter
             h4_bars = self._get_h4_bars(pair, 24)
             if len(h4_bars) < 14:
+                logger.info(f"{pair}: Not enough H4 bars ({len(h4_bars)} < 14)")
                 return None, None, None, None, None, None
             
             h4_df = pd.DataFrame(h4_bars)
