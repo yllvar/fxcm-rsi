@@ -305,6 +305,7 @@ class SessionOpenBreakTrader:
                     ACCOUNT_ID=str(account.account_id),
                     BUY_SELL=buy_sell,
                     AMOUNT=amount,
+                    TRADE_ID=order_id,
                 )
                 response = self.fx.send_request(request)
                 logger.info(f"CLOSE {pair} {direction} amt={amount}")
