@@ -247,14 +247,14 @@ class SessionOpenBreakTrader:
         """Fetch historical data for all pairs."""
         for pair in PAIRS:
             try:
-                # Fetch M1 data for the last 4 hours
+                # Fetch M1 data for the last 72 hours (3 days) to get enough H4 bars
                 offer = self.offers.get(pair)
                 if not offer:
                     continue
                 
                 # Get current time
                 end_time = datetime.utcnow()
-                start_time = end_time - timedelta(hours=4)
+                start_time = end_time - timedelta(hours=72)
                 
                 # Fetch historical data
                 history = self.fx.get_history(
