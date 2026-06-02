@@ -606,6 +606,7 @@ class SessionOpenBreakTrader:
             if len(h4_bars) < 14:
                 logger.info(f"{pair}: Not enough H4 bars ({len(h4_bars)} < 14)")
                 return None, None, None, None, None, None
+            logger.info(f"{pair}: H4 bars OK ({len(h4_bars)} bars)")
             
             h4_df = pd.DataFrame(h4_bars)
             h4_high = pd.Series([bar['high'] for bar in h4_bars])
