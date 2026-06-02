@@ -686,6 +686,12 @@ class SessionOpenBreakTrader:
             elif m5_signal == 'SHORT' and not block_short and rsi_short_ok and m15_low_broken:
                 signal = 'SHORT'
             
+            # Debug logging
+            if m5_signal is not None:
+                logger.debug(f"{pair} signal: m5={m5_signal}, signal={signal}, "
+                           f"block_long={block_long}, block_short={block_short}, "
+                           f"rsi={rsi:.1f}, m15_low_broken={m15_low_broken}, m15_high_broken={m15_high_broken}")
+            
             return signal, rsi, current_price, bid, ask, m5_signal
             
         except Exception as e:
@@ -794,10 +800,17 @@ class SessionOpenBreakTrader:
             if self._has_position_for_pair(pair):
                 continue
             
+            # Log prices for debugging
+            if pair in prices:
+                logger.debug(f"{pair}: bid={prices[pair]['bid']:.5f}, ask={prices[pair]['ask']:.5f}")
+            
             # Get signal
             signal, rsi, current_price, bid, ask, m5_signal = self._get_adaptive_signal(pair, prices)
             
             if signal is None:
+                # Debug: log why no signal
+                if m5_signal is not None:
+                    logger.debug(f"{pair}: m5_signal={m5_signal} but no final signal (filters blocked)")
                 continue
             
             # Calculate SL/TP
