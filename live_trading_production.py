@@ -802,15 +802,15 @@ class SessionOpenBreakTrader:
             
             # Log prices for debugging
             if pair in prices:
-                logger.debug(f"{pair}: bid={prices[pair]['bid']:.5f}, ask={prices[pair]['ask']:.5f}")
+                logger.info(f"CHECK {pair}: bid={prices[pair]['bid']:.5f}, ask={prices[pair]['ask']:.5f}")
             
             # Get signal
             signal, rsi, current_price, bid, ask, m5_signal = self._get_adaptive_signal(pair, prices)
             
             if signal is None:
-                # Debug: log why no signal
+                # Log why no signal
                 if m5_signal is not None:
-                    logger.debug(f"{pair}: m5_signal={m5_signal} but no final signal (filters blocked)")
+                    logger.info(f"{pair}: m5_signal={m5_signal} but no final signal (filters blocked)")
                 continue
             
             # Calculate SL/TP
