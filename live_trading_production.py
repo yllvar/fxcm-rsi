@@ -240,6 +240,54 @@ class SessionOpenBreakTrader:
             logger.info("Streaming started")
         except Exception as e:
             logger.warning(f"Streaming not available: {e}")
+            logger.info("Using historical data fetch as fallback")
+            self._fetch_historical_data()
+
+    def _fetch_historical_data(self):
+        """Fetch historical data for all pairs."""
+        for pair in PAIRS:
+            try:
+                # Fetch M1 data for the last 4 hours
+                offer = self.offers.get(pair)
+                if not offer:
+                    continue
+                
+                # Get current time
+                end_time = datetime.utcnow()
+                start_time = end_time - timedelta(hours=4)
+                
+                # Fetch historical data
+                history = self.fx.get_history(
+                    instrument=pair,
+                    timeframe='m1',
+                    date_from=start_time,
+                    date_to=end_time
+                )
+                
+                if history is not None and len(history) > 0:
+                    # Convert to M1 bars
+                    m1_bars = []
+                    for i in range(len(history)):
+                        bar = {
+                            'time': history[i].time,
+                            'open': history[i].bid_open,
+                            'high': history[i].bid_high,
+                            'low': history[i].bid_low,
+                            'close': history[i].bid_close,
+                            'volume': history[i].tickqty
+                        }
+                        m1_bars.append(bar)
+                    
+                    self.m1_bars[pair] = m1_bars
+                    logger.info(f"Fetched {len(m1_bars)} M1 bars for {pair}")
+                    
+                    # Update current prices from latest bar
+                    if m1_bars:
+                        latest = m1_bars[-1]
+                        self.m1_bid[pair] = latest['close']
+                        self.m1_ask[pair] = latest['close'] + 0.03  # Assume 3 pip spread
+            except Exception as e:
+                logger.error(f"Error fetching historical data for {pair}: {e}")
 
     def _stop_streaming(self):
         """Stop streaming price updates."""
