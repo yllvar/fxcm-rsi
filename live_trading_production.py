@@ -147,16 +147,11 @@ class SessionOpenBreakTrader:
             logger.error(f"Connection error: {e}")
             return False
 
-    def _has_fxcm_position(self, pair):
-        """Check if FXCM has any open position for this pair."""
-        try:
-            trades = self.fx.get_table(ForexConnect.TRADES)
-            for i in range(trades.size):
-                tr = trades.get_row(i)
-                if tr.instrument == pair:
-                    return True
-        except Exception:
-            pass
+    def _has_position_for_pair(self, pair):
+        """Check if any position exists for this pair (FXCM-loaded or new)."""
+        for key in self.positions:
+            if key.startswith(f"{pair}_"):
+                return True
         return False
 
     def _load_fxcm_positions(self):
@@ -177,8 +172,8 @@ class SessionOpenBreakTrader:
                 else:
                     sl = entry + SL_PIPS * PIP_MULT
                     tp = entry - TP_PIPS * PIP_MULT
-                # Use trade_id as key to avoid conflicts
-                pos_key = f"FXCM_{tr.trade_id}"
+                # Use consistent key format: {pair}_FXCM
+                pos_key = f"{tr.instrument}_FXCM"
                 self.positions[pos_key] = {
                     'pair': tr.instrument,
                     'direction': direction,
@@ -488,13 +483,9 @@ class SessionOpenBreakTrader:
         if session_name != 'NY':
             return
         for pair in PAIRS:
-            key = f"{pair}_{session_name}"
-            pos_key = f"{pair}_{session_name}"
-            if pos_key in self.positions:
-                continue
-            # Check if FXCM already has an open position for this pair
-            if self._has_fxcm_position(pair):
-                logger.info(f"SKIP NY CLOSE SHORT {pair}: position already exists on FXCM")
+            # Check if any position exists for this pair (FXCM-loaded or new)
+            if self._has_position_for_pair(pair):
+                logger.info(f"SKIP NY CLOSE SHORT {pair}: position already exists")
                 continue
             regime = self.regime_sessions.get((pair, session_name), 0)
             if regime not in (0, 3):
@@ -524,8 +515,9 @@ class SessionOpenBreakTrader:
             amount = TRADE_AMOUNT
             # Enhanced logging: NY close short entry decision
             logger.info(f"NY_CLOSE_DECISION pair={pair} direction=SHORT entry={entry:.5f} "
-                        f"sl={sl:.5f} tp={tp:.5f} fxcm_positions={self._has_fxcm_position(pair)}")
+                        f"sl={sl:.5f} tp={tp:.5f} fxcm_positions={self._has_position_for_pair(pair)}")
             order_id = self._open_fxcm_position(pair, 'SHORT', entry, sl, tp, amount)
+            pos_key = f"{pair}_{session_name}"
             self.positions[pos_key] = {
                 'pair': pair, 'direction': 'SHORT', 'entry': entry,
                 'sl': sl, 'tp': tp, 'amount': amount,
@@ -592,7 +584,7 @@ class SessionOpenBreakTrader:
         self._check_ny_close_short(prices, now, session_name)
         for pair in PAIRS:
             pos_key = f"{pair}_{session_name}"
-            if pos_key in self.positions:
+            if self._has_position_for_pair(pair):
                 continue
             if pair in self.cool_until and now < self.cool_until[pair]:
                 continue
@@ -662,7 +654,7 @@ class SessionOpenBreakTrader:
                 logger.info(f"SKIP {pair} {session_name} {direction} prob={prob:.3f} < th={th}")
                 continue
             # Check if FXCM already has an open position for this pair
-            if self._has_fxcm_position(pair):
+            if self._has_position_for_pair(pair):
                 logger.info(f"SKIP {pair} {session_name} {direction}: position already exists on FXCM")
                 continue
             if direction == 'LONG':
@@ -677,7 +669,7 @@ class SessionOpenBreakTrader:
                         f"ref_price={ref_price:.5f} bid={bid:.5f} ask={ask:.5f} "
                         f"high_pips={high_pips:.1f} low_pips={low_pips:.1f} "
                         f"prob={prob:.3f} threshold={th:.3f} "
-                        f"fxcm_positions={self._has_fxcm_position(pair)}")
+                        f"fxcm_positions={self._has_position_for_pair(pair)}")
             order_id = self._open_fxcm_position(pair, direction, entry_price, sl, tp, amount)
             pos_key = f"{pair}_{session_name}"
             entry_type = 'INITIAL' if not session_state['first_entry'] else 'REENTRY'
@@ -811,9 +803,12 @@ class SessionOpenBreakTrader:
 
     def force_close_session(self, prices, session_name):
         for pos_key in list(self.positions.keys()):
-            if session_name in pos_key:
-                pos = self.positions[pos_key]
-                pair = pos['pair']
+            # Close positions for this session AND FXCM-loaded positions
+            pos = self.positions[pos_key]
+            pair = pos['pair']
+            # Close if: (1) position is from this session, OR (2) position is FXCM-loaded
+            should_close = (session_name in pos_key) or (pos_key.endswith('_FXCM'))
+            if should_close:
                 price = prices.get(pair)
                 if not price:
                     continue
