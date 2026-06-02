@@ -256,7 +256,7 @@ class SessionOpenBreakTrader:
                 return None
             account = accounts.get_row(0)
             buy_sell = fxcorepy.Constants.BUY if direction == 'LONG' else fxcorepy.Constants.SELL
-            # Try MARKET_OPEN without RATE (entry price) - market order executes at current price
+            # MARKET_OPEN requires RATE parameter (entry price)
             request = self.fx.create_order_request(
                 command=fxcorepy.Constants.Commands.CREATE_ORDER,
                 order_type=fxcorepy.Constants.Orders.MARKET_OPEN,
@@ -264,6 +264,7 @@ class SessionOpenBreakTrader:
                 ACCOUNT_ID=str(account.account_id),
                 BUY_SELL=buy_sell,
                 AMOUNT=str(amount),
+                RATE=str(round(entry_price, 5)),
                 RATE_STOP=str(round(sl_price, 5)),
                 RATE_LIMIT=str(round(tp_price, 5)),
             )
