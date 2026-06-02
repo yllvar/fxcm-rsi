@@ -139,11 +139,64 @@ class SessionOpenBreakTrader:
                     logger.info(f"Account balance: ${bal:.2f}")
             except Exception as e:
                 logger.error(f"Account load: {e}")
+            # Load existing positions from FXCM
+            self._load_fxcm_positions()
             self._start_streaming()
             return True
         except Exception as e:
             logger.error(f"Connection error: {e}")
             return False
+
+    def _has_fxcm_position(self, pair):
+        """Check if FXCM has any open position for this pair."""
+        try:
+            trades = self.fx.get_table(ForexConnect.TRADES)
+            for i in range(trades.size):
+                tr = trades.get_row(i)
+                if tr.instrument == pair:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _load_fxcm_positions(self):
+        """Load existing open positions from FXCM on startup."""
+        try:
+            trades = self.fx.get_table(ForexConnect.TRADES)
+            loaded_count = 0
+            for i in range(trades.size):
+                tr = trades.get_row(i)
+                if tr.instrument not in PAIRS:
+                    continue
+                direction = 'LONG' if str(tr.buy_sell) == 'B' else 'SHORT'
+                # Calculate SL/TP using standard rules
+                entry = tr.open_rate
+                if direction == 'LONG':
+                    sl = entry - SL_PIPS * PIP_MULT
+                    tp = entry + TP_PIPS * PIP_MULT
+                else:
+                    sl = entry + SL_PIPS * PIP_MULT
+                    tp = entry - TP_PIPS * PIP_MULT
+                # Use trade_id as key to avoid conflicts
+                pos_key = f"FXCM_{tr.trade_id}"
+                self.positions[pos_key] = {
+                    'pair': tr.instrument,
+                    'direction': direction,
+                    'entry': entry,
+                    'sl': sl,
+                    'tp': tp,
+                    'amount': tr.amount,
+                    'order_id': str(tr.trade_id),
+                    'session': 'FXCM',
+                    'time': str(tr.open_time),
+                    'type': 'EXISTING',
+                }
+                loaded_count += 1
+                logger.info(f"Loaded FXCM position: {tr.instrument} {direction} @ {entry:.5f} "
+                           f"SL={sl:.5f} TP={tp:.5f} trade_id={tr.trade_id}")
+            logger.info(f"Loaded {loaded_count} existing positions from FXCM")
+        except Exception as e:
+            logger.error(f"Error loading FXCM positions: {e}")
 
     def disconnect(self):
         try:
@@ -439,6 +492,10 @@ class SessionOpenBreakTrader:
             pos_key = f"{pair}_{session_name}"
             if pos_key in self.positions:
                 continue
+            # Check if FXCM already has an open position for this pair
+            if self._has_fxcm_position(pair):
+                logger.info(f"SKIP NY CLOSE SHORT {pair}: position already exists on FXCM")
+                continue
             regime = self.regime_sessions.get((pair, session_name), 0)
             if regime not in (0, 3):
                 continue
@@ -465,6 +522,9 @@ class SessionOpenBreakTrader:
             except Exception:
                 pass
             amount = TRADE_AMOUNT
+            # Enhanced logging: NY close short entry decision
+            logger.info(f"NY_CLOSE_DECISION pair={pair} direction=SHORT entry={entry:.5f} "
+                        f"sl={sl:.5f} tp={tp:.5f} fxcm_positions={self._has_fxcm_position(pair)}")
             order_id = self._open_fxcm_position(pair, 'SHORT', entry, sl, tp, amount)
             self.positions[pos_key] = {
                 'pair': pair, 'direction': 'SHORT', 'entry': entry,
@@ -472,6 +532,10 @@ class SessionOpenBreakTrader:
                 'order_id': order_id, 'session': session_name,
                 'time': datetime.utcnow().isoformat(), 'type': 'NY_CLOSE',
             }
+            # Enhanced logging: order result
+            status = 'OK' if order_id else 'FAILED'
+            logger.info(f"ORDER_RESULT pair={pair} direction=SHORT entry={entry:.5f} "
+                        f"sl={sl:.5f} tp={tp:.5f} order_id={order_id} status={status}")
             logger.info(f"NY CLOSE SHORT {pair} @{entry:.5f} SL={sl:.5f} TP={tp:.5f}")
 
     def _compute_confidence_score(self, pair, session_name, direction='LONG'):
@@ -597,6 +661,10 @@ class SessionOpenBreakTrader:
             if not should_enter:
                 logger.info(f"SKIP {pair} {session_name} {direction} prob={prob:.3f} < th={th}")
                 continue
+            # Check if FXCM already has an open position for this pair
+            if self._has_fxcm_position(pair):
+                logger.info(f"SKIP {pair} {session_name} {direction}: position already exists on FXCM")
+                continue
             if direction == 'LONG':
                 sl = entry_price - SL_PIPS * PIP_MULT
                 tp = entry_price + TP_PIPS * PIP_MULT
@@ -604,6 +672,12 @@ class SessionOpenBreakTrader:
                 sl = entry_price + SL_PIPS * PIP_MULT
                 tp = entry_price - TP_PIPS * PIP_MULT
             amount = TRADE_AMOUNT
+            # Enhanced logging: entry decision
+            logger.info(f"ENTRY_DECISION pair={pair} session={session_name} direction={direction} "
+                        f"ref_price={ref_price:.5f} bid={bid:.5f} ask={ask:.5f} "
+                        f"high_pips={high_pips:.1f} low_pips={low_pips:.1f} "
+                        f"prob={prob:.3f} threshold={th:.3f} "
+                        f"fxcm_positions={self._has_fxcm_position(pair)}")
             order_id = self._open_fxcm_position(pair, direction, entry_price, sl, tp, amount)
             pos_key = f"{pair}_{session_name}"
             entry_type = 'INITIAL' if not session_state['first_entry'] else 'REENTRY'
@@ -621,6 +695,10 @@ class SessionOpenBreakTrader:
                 self._set_session_state(pair, session_name, 'reentry_count',
                                         session_state['reentry_count'] + 1)
                 self._set_session_state(pair, session_name, 'pulled_back', False)
+            # Enhanced logging: order result
+            status = 'OK' if order_id else 'FAILED'
+            logger.info(f"ORDER_RESULT pair={pair} direction={direction} entry={entry_price:.5f} "
+                        f"sl={sl:.5f} tp={tp:.5f} order_id={order_id} status={status}")
             logger.info(f"ENTRY {entry_type} {pair} {session_name} {direction} "
                         f"@{entry_price:.5f} prob={prob:.3f} th={th}")
 
@@ -675,6 +753,11 @@ class SessionOpenBreakTrader:
                 pnl_pips = (exit_price - entry) / PIP_MULT if direction == 'LONG' else (entry - exit_price) / PIP_MULT
                 pnl_usd = pnl_pips * PIP_VALUE
                 outcome = 'TP' if hit_tp else 'SL'
+                # Enhanced logging: exit decision
+                logger.info(f"EXIT_DECISION pair={pair} direction={direction} outcome={outcome} "
+                            f"entry={entry:.5f} exit={exit_price:.5f} "
+                            f"sl={sl:.5f} tp={tp:.5f} "
+                            f"pnl_pips={pnl_pips:+.1f} pnl_usd={pnl_usd:+.2f}")
                 if self._close_fxcm_position(pair, pos_key, prices):
                     self._log_trade(pos, exit_price, outcome, pnl_pips, pnl_usd)
                     del self.positions[pos_key]
