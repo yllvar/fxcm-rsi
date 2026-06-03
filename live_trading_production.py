@@ -62,7 +62,7 @@ PAIRS_CONFIG = {
 RSI_PERIOD = 14
 TP_PIPS = 20  # Fixed TP target
 MIN_SL_PIPS = 20  # Fixed SL distance (matching TP for 1:1)
-VERSION = "6.12"  # BO mid-bar signal — remove minute 50 gate
+VERSION = "6.12"  # BO mid-bar signal - remove minute 50 gate
 ATR_PERIOD = 14  # ATR calculation period
 BREAKOUT_CONFIRMATION_PIPS = 1.5  # Min breakout distance (pips beyond swing level) for BO entries
 LEVEL_COOLDOWN_HOURS = 4  # Block re-entry at same BO level for this many hours (prevents refire)
@@ -111,7 +111,7 @@ class RSILiveTrader:
         self._processed_bar = set()  # Track processed H1 bars → one signal per bar
         self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
         self.pending_limits = {}  # {instrument: (order_id, placed_time)}
-        self.exhausted_bo_levels = {}  # {instrument: [(entry_level, expiry_time)]} — same-level refire guard
+        self.exhausted_bo_levels = {}  # {instrument: [(entry_level, expiry_time)]} - same-level refire guard
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -378,10 +378,10 @@ class RSILiveTrader:
         Get signal based on HYBRID APPROACH (v6.7)
         
         4 signal paths, checked in priority order:
-        1. MR SHORT at swing_high — RSI > 65
-        2. BO SHORT below swing_low — RSI < 60
-        3. MR LONG at swing_low — RSI < 35
-        4. BO LONG above swing_high — RSI > 40
+        1. MR SHORT at swing_high - RSI > 65
+        2. BO SHORT below swing_low - RSI < 60
+        3. MR LONG at swing_low - RSI < 35
+        4. BO LONG above swing_high - RSI > 40
         
         Trend filter: 6 H1 bars, close-vs-first (≥4 above = uptrend, ≤2 above = downtrend)
         Entry: MARKET at bid (SHORT) or ask (LONG)
@@ -401,7 +401,7 @@ class RSILiveTrader:
         
         df_h4 = self.calculate_adx(df_h4, 14)
         
-        # H4 DI directional preference — soft bias filter for BO signals
+        # H4 DI directional preference - soft bias filter for BO signals
         di_pos = df_h4['DI+'].iloc[-1] if 'DI+' in df_h4.columns else 0
         di_neg = df_h4['DI-'].iloc[-1] if 'DI-' in df_h4.columns else 0
         di_valid = not (pd.isna(di_pos) or pd.isna(di_neg) or di_pos == 0 or di_neg == 0)
@@ -535,7 +535,7 @@ class RSILiveTrader:
         if nearest_low:
             logger.info(f"{instrument}: [SWING] Nearest_low={nearest_low:.5f}, dist={abs(current_price-nearest_low)/pip_mult:.1f}pips")
         
-        # Price-action trend filter (6 H1 bars — same timeframe as entries)
+        # Price-action trend filter (6 H1 bars - same timeframe as entries)
         # Compare each bar's close to the first bar (catches trends that sequential counting misses)
         trend_bar_count = 6
         if len(df_signal) > trend_bar_count:
@@ -571,7 +571,7 @@ class RSILiveTrader:
             if current_price < nearest_low:
                 dist_to_low_break = abs(current_price - nearest_low) / pip_mult
                 if dist_to_low_break < breakout_conf:
-                    logger.info(f"{instrument}: [BREAKOUT] BO SHORT — breakdown only {dist_to_low_break:.1f}p (need ≥{breakout_conf}p for this pair)")
+                    logger.info(f"{instrument}: [BREAKOUT] BO SHORT - breakdown only {dist_to_low_break:.1f}p (need ≥{breakout_conf}p for this pair)")
                 elif dist_to_low_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value < 60:
                         is_better = signal is None or dist_to_low_break < best_dist
@@ -583,7 +583,7 @@ class RSILiveTrader:
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO SHORT blocked - RSI {rsi_value:.1f} >= 60")
         elif nearest_low is not None and di_valid and h4_di_bullish:
-            logger.info(f"{instrument}: [DI BIAS] H4 DI+ {di_pos:.1f} > DI- {di_neg:.1f} — bullish, skipping SHORT")
+            logger.info(f"{instrument}: [DI BIAS] H4 DI+ {di_pos:.1f} > DI- {di_neg:.1f} - bullish, skipping SHORT")
         
         # MR LONG at nearest swing_low (skip if in downtrend)
         if nearest_low is not None and not recent_downtrend:
@@ -604,7 +604,7 @@ class RSILiveTrader:
             if current_price > nearest_high:
                 dist_to_high_break = abs(current_price - nearest_high) / pip_mult
                 if dist_to_high_break < breakout_conf:
-                    logger.info(f"{instrument}: [BREAKOUT] BO LONG — breakout only {dist_to_high_break:.1f}p (need ≥{breakout_conf}p for this pair)")
+                    logger.info(f"{instrument}: [BREAKOUT] BO LONG - breakout only {dist_to_high_break:.1f}p (need ≥{breakout_conf}p for this pair)")
                 elif dist_to_high_break <= MEAN_REVERSION_THRESHOLD:
                     if rsi_value > 40:
                         is_better = signal is None or dist_to_high_break < best_dist
@@ -616,7 +616,7 @@ class RSILiveTrader:
                     else:
                         logger.info(f"{instrument}: [RSI GATE] BO LONG blocked - RSI {rsi_value:.1f} <= 40")
         elif nearest_high is not None and di_valid and not h4_di_bullish:
-            logger.info(f"{instrument}: [DI BIAS] H4 DI- {di_neg:.1f} > DI+ {di_pos:.1f} — bearish, skipping LONG")
+            logger.info(f"{instrument}: [DI BIAS] H4 DI- {di_neg:.1f} > DI+ {di_pos:.1f} - bearish, skipping LONG")
         
         if signal is None:
             logger.info(f"{instrument}: No signal (levels too far, RSI out of range, or trend blocks)")
@@ -709,7 +709,7 @@ class RSILiveTrader:
                     if cancelled_orphans > 0:
                         logger.warning(f"[SAFETY] Cancelled {cancelled_orphans} existing order(s) for {instrument} before placing new order")
             except Exception as e:
-                logger.warning(f"[SAFETY] Cleanup failed for {instrument}: {e} — proceeding anyway")
+                logger.warning(f"[SAFETY] Cleanup failed for {instrument}: {e} - proceeding anyway")
 
             # BO → LIMIT at swing level, MR → MARKET at current price
             is_bo = level_type in ('SWING_HIGH_BREAK', 'SWING_LOW_BREAK')
@@ -783,7 +783,7 @@ class RSILiveTrader:
                 
                 if use_limit:
                     self.pending_limits[instrument] = (response.order_id, datetime.now())
-                    # Mark BO level as exhausted — prevent re-entry at same level
+                    # Mark BO level as exhausted - prevent re-entry at same level
                     if instrument not in self.exhausted_bo_levels:
                         self.exhausted_bo_levels[instrument] = []
                     self.exhausted_bo_levels[instrument].append(
@@ -851,12 +851,12 @@ class RSILiveTrader:
                         logger.info(f"{instrument}: Canceled stale LIMIT {order_id}")
                         del self.pending_limits[instrument]
                     else:
-                        logger.warning(f"{instrument}: DELETE_ORDER returned no response for {order_id} — keeping tracking")
+                        logger.warning(f"{instrument}: DELETE_ORDER returned no response for {order_id} - keeping tracking")
                     break
             if not found:
                 del self.pending_limits[instrument]
         except Exception as e:
-            logger.warning(f"{instrument}: Failed to cancel stale LIMIT {order_id}: {e} — keeping tracking for retry")
+            logger.warning(f"{instrument}: Failed to cancel stale LIMIT {order_id}: {e} - keeping tracking for retry")
     
     def check_signals(self):
         """Check for signals on all pairs - ADAPTIVE REGIME STRATEGY with SESSION FILTER"""
@@ -898,11 +898,11 @@ class RSILiveTrader:
                 results.append({'instrument': instrument, 'status': 'has_position'})
                 continue
             
-            # Check if pending LIMIT still active — skip signal to avoid replacement
+            # Check if pending LIMIT still active - skip signal to avoid replacement
             if instrument in self.pending_limits:
                 _, pt = self.pending_limits[instrument]
                 if pt and (datetime.now() - pt).total_seconds() < 7200:
-                    logger.info(f"{instrument}: Pending LIMIT still active — skipping signal check")
+                    logger.info(f"{instrument}: Pending LIMIT still active - skipping signal check")
                     results.append({'instrument': instrument, 'status': 'pending_limit'})
                     continue
             
@@ -933,7 +933,7 @@ class RSILiveTrader:
                 results.append({'instrument': instrument, 'status': 'cooldown'})
                 continue
             
-            # NEW v6.9.4: BO level exhaustion — prevent same-level re-entry within LEVEL_COOLDOWN_HOURS
+            # NEW v6.9.4: BO level exhaustion - prevent same-level re-entry within LEVEL_COOLDOWN_HOURS
             if signal and level_type in ('SWING_HIGH_BREAK', 'SWING_LOW_BREAK'):
                 inst_levels = self.exhausted_bo_levels.get(instrument, [])
                 inst_levels = [(er, ut) for er, ut in inst_levels if datetime.now() < ut]
@@ -942,7 +942,7 @@ class RSILiveTrader:
                 for er, ut in inst_levels:
                     pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.01)
                     if abs(entry_level - er) < pip_mult * 1.5:
-                        logger.info(f"{instrument}: BO level {entry_level:.3f} exhausted — fired {int((ut-datetime.now()).total_seconds()/60)}min ago")
+                        logger.info(f"{instrument}: BO level {entry_level:.3f} exhausted - fired {int((ut-datetime.now()).total_seconds()/60)}min ago")
                         results.append({'instrument': instrument, 'status': 'exhausted_level'})
                         exhausted = True
                         break
@@ -1306,28 +1306,30 @@ class RSILiveTrader:
         logger.info("SANITY CHECKS COMPLETE - Starting main loop")
         logger.info("="*60)
         
-        # Set cooldown for pairs with existing pending orders (prevent restart-triggered signals)
+        # Set cooldown + pending_limits for pairs with existing pending orders
         try:
             orders_table = self.fx.get_table(ForexConnect.ORDERS)
             if orders_table.size > 0:
-                # Build offer_id → instrument mapping
                 offers_table = self.fx.get_table(ForexConnect.OFFERS)
                 offer_map = {}
                 for k in range(offers_table.size):
                     off = offers_table.get_row(k)
                     offer_map[off.offer_id] = off.instrument
-                
+
                 cols = orders_table.get_row(0).columns
                 col_names = [cols.get(i).id for i in range(cols.size)]
                 offer_idx = col_names.index('offer_id')
-                
+                oid_idx = col_names.index('order_id')
+
                 for i in range(orders_table.size):
                     order = orders_table.get_row(i)
                     ofr_id = str(order.get_cell(offer_idx))
                     instr = offer_map.get(ofr_id)
                     if instr and instr in PAIRS:
                         self.last_signal_time[instr] = datetime.now()
-                        logger.info(f"{instr}: Cooldown set from pending order")
+                        order_id = str(order.get_cell(oid_idx))
+                        self.pending_limits[instr] = (order_id, datetime.now())
+                        logger.info(f"{instr}: Cooldown + pending LIMIT {order_id} loaded from ORDERS")
         except Exception as e:
             logger.debug(f"Cooldown init from ORDERS skipped: {e}")
         
