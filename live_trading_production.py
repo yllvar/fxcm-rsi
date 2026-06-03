@@ -1306,11 +1306,13 @@ class RSILiveTrader:
         logger.info("SANITY CHECKS COMPLETE - Starting main loop")
         logger.info("="*60)
         
-        # Set cooldown + pending_limits for pairs with existing pending orders
+        # Cancel all stale pending LIMITs from previous session + set cooldown
         try:
             orders_table = self.fx.get_table(ForexConnect.ORDERS)
             if orders_table.size > 0:
                 offers_table = self.fx.get_table(ForexConnect.OFFERS)
+                accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
+                acct_id = accounts_table.get_row(0).account_id if accounts_table.size > 0 else ''
                 offer_map = {}
                 for k in range(offers_table.size):
                     off = offers_table.get_row(k)
@@ -1318,20 +1320,44 @@ class RSILiveTrader:
 
                 cols = orders_table.get_row(0).columns
                 col_names = [cols.get(i).id for i in range(cols.size)]
-                offer_idx = col_names.index('offer_id')
+                offer_idx = col_names.index('order_id')
                 oid_idx = col_names.index('order_id')
+                amt_idx = col_names.index('amount')
+                bs_idx = col_names.index('buy_sell')
+                rate_idx = col_names.index('rate')
+                ofr_col_idx = col_names.index('offer_id')
 
+                cancelled = 0
                 for i in range(orders_table.size):
                     order = orders_table.get_row(i)
-                    ofr_id = str(order.get_cell(offer_idx))
+                    ofr_id = str(order.get_cell(ofr_col_idx))
                     instr = offer_map.get(ofr_id)
-                    if instr and instr in PAIRS:
-                        self.last_signal_time[instr] = datetime.now()
-                        order_id = str(order.get_cell(oid_idx))
-                        self.pending_limits[instr] = (order_id, datetime.now())
-                        logger.info(f"{instr}: Cooldown + pending LIMIT {order_id} loaded from ORDERS")
+                    order_id = str(order.get_cell(oid_idx))
+                    if not instr or instr not in PAIRS:
+                        continue
+                    self.last_signal_time[instr] = datetime.now()
+                    # Try to cancel stale LIMIT from previous session
+                    try:
+                        request = self.fx.create_order_request(
+                            command=fxcorepy.Constants.Commands.DELETE_ORDER,
+                            order_type=fxcorepy.Constants.Orders.LIMIT,
+                            OFFER_ID=ofr_id,
+                            ACCOUNT_ID=acct_id,
+                            ORDER_ID=order_id,
+                            AMOUNT=order.get_cell(amt_idx),
+                            BUY_SELL=order.get_cell(bs_idx),
+                            RATE=order.get_cell(rate_idx),
+                        )
+                        response = self.fx.send_request(request)
+                        if response:
+                            cancelled += 1
+                            logger.info(f"{instr}: Cancelled stale LIMIT {order_id} from previous session")
+                    except Exception as e:
+                        logger.warning(f"{instr}: Failed to cancel stale LIMIT {order_id}: {e}")
+                if cancelled > 0:
+                    logger.info(f"Startup: Cancelled {cancelled} stale LIMIT orders from previous session")
         except Exception as e:
-            logger.debug(f"Cooldown init from ORDERS skipped: {e}")
+            logger.debug(f"Stale LIMIT cleanup at startup skipped: {e}")
         
         # Diagnostic: count existing positions
         try:
