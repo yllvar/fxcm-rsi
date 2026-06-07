@@ -46,16 +46,19 @@ PAIRS_CONFIG = {
         'pip_mult': 0.01,
         'max_spread': 3.0,
         'breakout_conf_pips': 1.5,
+        'min_h1_volume': 7912,
     },
     'GBP/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
         'breakout_conf_pips': 1.5,
+        'min_h1_volume': 6114,
     },
     'AUD/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
         'breakout_conf_pips': 5.0,
+        'min_h1_volume': 5358,
     },
 }
 
@@ -491,6 +494,17 @@ class RSILiveTrader:
         if spread > max_spread * 2:
             logger.info(f"{instrument}: Spread too wide ({spread:.1f} pips), skipping")
             return None, rsi_value, 'WIDE_SPREAD', adx_value, None, None, sl_pips
+        
+        # H1 Volume gate — skip bars below per-pair 40th percentile threshold
+        min_vol = PAIRS_CONFIG.get(instrument, {}).get('min_h1_volume')
+        if min_vol is not None and len(df_signal) > 1:
+            current_bar = df_signal.iloc[-1]
+            vol = current_bar.get('Volume', 0)
+            if vol < min_vol:
+                logger.info(f"{instrument}: Volume {vol} < {min_vol} — skipping (low volume bar)")
+                return None, rsi_value, 'LOW_VOLUME', adx_value, None, None, sl_pips
+            else:
+                logger.info(f"{instrument}: Volume {vol} — passed volume gate (threshold {min_vol})")
         
         # Get recent swing points from H1
         swing_high, swing_high_idx = self.get_recent_swing(df_signal, swing_type='high')
