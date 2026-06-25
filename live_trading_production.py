@@ -56,7 +56,7 @@ PAIRS_CONFIG = {
 
 TP_PIPS = 20  # Fixed TP target (used in non-gap-fade safety fallback)
 MIN_SL_PIPS = 20  # Fixed SL distance (used in non-gap-fade safety fallback)
-VERSION = "7.1"  # Gap Fade strategy
+VERSION = "7.2"  # Gap Fade strategy - stripped dead v6.12 code
 COOLDOWN_MINUTES = 30  # Cooldown between signals on same pair
 CHECK_INTERVAL = 60  # Interval between signal checks (seconds)
 MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
