@@ -231,9 +231,23 @@ class RSILiveTrader:
             date_to = datetime.now()
             date_from = date_to - timedelta(days=days)
             
+            # Map string timeframe to ForexConnect constant
+            tf_map = {
+                'M1': ForexConnect.Timeframe.M1,
+                'M5': ForexConnect.Timeframe.M5,
+                'M15': ForexConnect.Timeframe.M15,
+                'M30': ForexConnect.Timeframe.M30,
+                'H1': ForexConnect.Timeframe.H1,
+                'H4': ForexConnect.Timeframe.H4,
+                'D1': ForexConnect.Timeframe.D1,
+                'W1': ForexConnect.Timeframe.W1,
+                'MN1': ForexConnect.Timeframe.MN1,
+            }
+            tf = tf_map.get(timeframe, timeframe)
+            
             history = self.fx.get_history(
                 instrument=instrument,
-                timeframe=timeframe,
+                timeframe=tf,
                 date_from=date_from,
                 date_to=date_to
             )
