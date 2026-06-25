@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Gap Fade v7.0 (For Railway)
+LIVE TRADING - Gap Fade v7.3 (For Railway)
 M5 gap fade strategy: LONG when M5 gaps down >=5 pips.
 Exit after 12 bars (1 hour). No stop loss.
-Validated 5/5 phases, +13.9pp edge, 62% WR, PF 1.76.
+Live price feed bar builder: zero API calls after one-time startup seed.
 Trading pairs: EUR/JPY, GBP/JPY, AUD/JPY.
 """
 
@@ -56,9 +56,10 @@ PAIRS_CONFIG = {
 
 TP_PIPS = 20  # Fixed TP target (used in non-gap-fade safety fallback)
 MIN_SL_PIPS = 20  # Fixed SL distance (used in non-gap-fade safety fallback)
-VERSION = "7.2"  # Gap Fade strategy - stripped dead v6.12 code
+VERSION = "7.3"  # Gap Fade - live price feed bar builder (zero API calls)
 COOLDOWN_MINUTES = 30  # Cooldown between signals on same pair
-CHECK_INTERVAL = 60  # Interval between signal checks (seconds)
+CHECK_INTERVAL = 10  # Interval between signal checks (seconds)
+BAR_UPDATE_INTERVAL = 5  # Live bar polling interval (seconds)
 MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
 
 # Gap Fade Strategy Constants (validated 5/5 phases, +13.9pp edge)
@@ -78,7 +79,8 @@ MAX_OPEN_POSITIONS = 3  # Global max positions limit
 
 class RSILiveTrader:
     """
-    Hybrid MR + BO strategy on H1 data
+    M5 Gap Fade strategy with live price feed bar builder.
+    Detects gap downs from live Bid stream (zero API calls after startup seed).
     """
     
     def __init__(self):
@@ -100,6 +102,10 @@ class RSILiveTrader:
         self.position_sl_pips = {}  # {trade_id: sl_pips} fallback for non-gap-fade
         self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
         self.gap_fade_entries = {}  # {instrument: {'entry_time': datetime, 'gap_size': float, 'order_id': str}}
+        
+        # Live price feed bar builder — tracks M5 bars from Bid stream (zero API calls)
+        self.live_bars = {}  # {instrument: {prev_close, open, high, low, close, bar_start, bar_count, initialized}}
+        self.last_bar_update = {}  # {instrument: datetime} — when we last verified bar sync
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -199,11 +205,14 @@ class RSILiveTrader:
                     return None
         return None
     
-    def get_historical_data(self, instrument, timeframe, days=30):
-        """Get historical OHLCV data"""
+    def get_historical_data(self, instrument, timeframe, days=30, hours=None):
+        """Get historical OHLCV data. Use hours param for short fetches (seed)."""
         try:
             date_to = datetime.now()
-            date_from = date_to - timedelta(days=days)
+            if hours:
+                date_from = date_to - timedelta(hours=hours)
+            else:
+                date_from = date_to - timedelta(days=days)
             
             # FXCM API expects lowercase: 'm5', 'h1', 'h4', etc.
             tf_lower = timeframe.lower()
@@ -241,28 +250,138 @@ class RSILiveTrader:
             logger.error(f"Error getting historical data for {instrument}: {e}")
             return None
     
+    def _seed_live_bars(self):
+        """One-time M5 history fetch to initialize bar state for each pair.
+        Called once at startup. After this, gap detection uses live Bid stream.
+        """
+        logger.info("[SEED] Initializing live M5 bar state from history...")
+        for pair in PAIRS:
+            try:
+                df = self.get_historical_data(pair, 'M5', hours=1)
+                if df is None or len(df) < 2:
+                    logger.error(f"[SEED] Cannot seed {pair} - insufficient history, will use fallback")
+                    continue
+                
+                closes = df['Close'].values
+                opens = df['Open'].values
+                highs = df['High'].values
+                lows = df['Low'].values
+                bar_times = df.index
+                
+                # Previous bar = second-to-last; current bar = last
+                self.live_bars[pair] = {
+                    'prev_close': float(closes[-2]),
+                    'open': float(opens[-1]),
+                    'high': float(highs[-1]),
+                    'low': float(lows[-1]),
+                    'close': float(closes[-1]),
+                    'bar_start': bar_times[-1],
+                    'bar_count': len(df),
+                    'initialized': True,
+                }
+                self.last_bar_update[pair] = datetime.now()
+                logger.info(f"[SEED] {pair}: prev_close={closes[-2]:.5f} bar_open={opens[-1]:.5f} bars={len(df)}")
+            except Exception as e:
+                logger.error(f"[SEED] Failed to seed {pair}: {e}")
+        
+        seeded = sum(1 for p in PAIRS if self.live_bars.get(p, {}).get('initialized'))
+        logger.info(f"[SEED] Seeded {seeded}/{len(PAIRS)} pairs")
+        return seeded > 0
+    
+    def _update_live_bars(self, instrument, bid):
+        """Update local M5 bar state from live Bid stream.
+        Called on every signal check cycle. Detects new bar boundaries and tracks OHLC.
+        Zero API calls — pure in-memory state management.
+        """
+        if instrument not in self.live_bars or not self.live_bars[instrument].get('initialized'):
+            return False
+        
+        bars = self.live_bars[instrument]
+        now = datetime.utcnow()
+        bar_boundary = now.replace(minute=(now.minute // 5) * 5, second=0, microsecond=0)
+        
+        if bar_boundary != bars['bar_start']:
+            # M5 boundary crossed: finalize current bar, start new one
+            bars['prev_close'] = bars['close']  # last bar's close = current bar's last bid
+            bars['open'] = bid
+            bars['high'] = bid
+            bars['low'] = bid
+            bars['bar_start'] = bar_boundary
+            bars['bar_count'] += 1
+            logger.debug(f"{instrument}: New M5 bar at {bar_boundary} — prev_close={bars['prev_close']:.5f} open={bid:.5f}")
+        else:
+            # Same bar: update high/low/close
+            bars['high'] = max(bars['high'], bid)
+            bars['low'] = min(bars['low'], bid)
+        
+        bars['close'] = bid
+        self.last_bar_update[instrument] = now
+        return True
+    
+    def _check_bar_sync(self, instrument):
+        """Fallback: if live bar state is stale (>2 M5 bars behind), re-seed from history.
+        Called every 10 minutes per pair. Single API call max.
+        """
+        if instrument not in self.live_bars or not self.live_bars[instrument].get('initialized'):
+            return False
+        
+        last = self.last_bar_update.get(instrument)
+        if last is None:
+            return False
+        
+        minutes_since = (datetime.now() - last).total_seconds() / 60
+        if minutes_since < 10:
+            return True  # Recent enough
+        
+        # Re-seed this pair
+        logger.warning(f"{instrument}: Bar state stale ({minutes_since:.0f}min), re-seeding from history")
+        try:
+            df = self.get_historical_data(instrument, 'M5', hours=1)
+            if df is not None and len(df) >= 2:
+                closes = df['Close'].values
+                opens = df['Open'].values
+                highs = df['High'].values
+                lows = df['Low'].values
+                bar_times = df.index
+                self.live_bars[instrument] = {
+                    'prev_close': float(closes[-2]),
+                    'open': float(opens[-1]),
+                    'high': float(highs[-1]),
+                    'low': float(lows[-1]),
+                    'close': float(closes[-1]),
+                    'bar_start': bar_times[-1],
+                    'bar_count': len(df),
+                    'initialized': True,
+                }
+                self.last_bar_update[instrument] = datetime.now()
+                logger.info(f"{instrument}: Re-seeded — prev_close={closes[-2]:.5f} open={opens[-1]:.5f}")
+                return True
+        except Exception as e:
+            logger.error(f"{instrument}: Re-seed failed: {e}")
+        return False
+    
     def detect_gap_signal(self, instrument):
         """
-        Detect M5 gap down for LONG entry.
+        Detect M5 gap down for LONG entry using live bar state.
         Returns: (signal, entry_price, gap_size_pips) or (None, None, None)
         
         Logic: When current M5 bar opens below previous bar's close by >= GAP_THRESHOLD_PIPS,
         the gap is likely to fill (mean-revert). Go LONG at current price.
         """
         try:
-            # Fetch M5 data (need at least 3 bars)
-            df_m5 = self.get_historical_data(instrument, 'M5', days=2)
-            if df_m5 is None or len(df_m5) < 3:
+            # Use live bar state (zero API calls)
+            bars = self.live_bars.get(instrument)
+            if not bars or not bars.get('initialized'):
                 return None, None, None
             
             pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.01)
             
-            # Get last 3 bars
-            current = df_m5.iloc[-1]   # Current M5 bar (just opened)
-            previous = df_m5.iloc[-2]  # Previous M5 bar (closed)
+            prev_close = bars['prev_close']
+            current_open = bars['open']
+            current_bid = bars['close']  # Live bid at signal time
             
             # Calculate gap: (current open - previous close) / pip_mult
-            gap_pips = (current['Open'] - previous['Close']) / pip_mult
+            gap_pips = (current_open - prev_close) / pip_mult
             
             # Only trade DOWN gaps (gap < 0) that are >= threshold
             if gap_pips >= 0:
@@ -272,20 +391,19 @@ class RSILiveTrader:
             if gap_size < GAP_THRESHOLD_PIPS:
                 return None, None, None
             
-            # Check gap age - only trade fresh gaps (within last N bars)
-            current_time = df_m5.index[-1]
-            previous_time = df_m5.index[-2]
-            gap_age_minutes = (current_time - previous_time).total_seconds() / 60
-            if gap_age_minutes > GAP_FADE_MAX_AGE_BARS * 5:
+            # Check bar is fresh (current bar just started within GAP_FADE_MAX_AGE_BARS)
+            now = datetime.utcnow()
+            bar_age_seconds = (now - bars['bar_start']).total_seconds()
+            if bar_age_seconds > GAP_FADE_MAX_AGE_BARS * 5 * 60:
                 return None, None, None
             
             # Signal: LONG (fade the gap down)
-            entry_price = current['Close']
+            entry_price = current_bid
             
             logger.info(f"{instrument}: [GAP FADE] Down gap detected: {gap_size:.1f}p")
-            logger.info(f"  Previous close: {previous['Close']:.5f}")
-            logger.info(f"  Current open: {current['Open']:.5f}")
-            logger.info(f"  Current close: {entry_price:.5f}")
+            logger.info(f"  Previous close: {prev_close:.5f}")
+            logger.info(f"  Current open: {current_open:.5f}")
+            logger.info(f"  Current bid: {entry_price:.5f}")
             logger.info(f"  Gap size: {gap_size:.1f}p (threshold: {GAP_THRESHOLD_PIPS}p)")
             
             return 'LONG', entry_price, gap_size
@@ -489,6 +607,12 @@ class RSILiveTrader:
                 continue
             spread = (offer.ask - offer.bid) * 10000 if 'JPY' not in instrument else (offer.ask - offer.bid) * 100
             logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
+            
+            # Update live bar state from bid stream (zero API calls)
+            self._update_live_bars(instrument, offer.bid)
+            
+            # Fallback: if bar state is stale (>10 min), re-seed from history
+            self._check_bar_sync(instrument)
             
             # Check if a trade already executed this cycle (correlation filter for JPY pairs)
             if self._signal_fired_this_cycle:
@@ -853,6 +977,9 @@ class RSILiveTrader:
         if not self.connect():
             logger.error("Failed to connect, exiting")
             return
+        
+        # Seed live M5 bar state from history (one-time API call per pair)
+        self._seed_live_bars()
         
         # Cleanup orphaned pending orders - skip if API doesn't support it
         # ORDERS dedup in get_open_positions() prevents new duplicates
