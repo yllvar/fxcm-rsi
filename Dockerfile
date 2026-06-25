@@ -21,12 +21,8 @@ RUN pip install --no-cache-dir forexconnect || \
 # Force UTF-8 encoding to prevent UnicodeEncodeError in logs
 ENV PYTHONIOENCODING=utf-8
 
-# Copy the live trading script and required modules
+# Copy the live trading script
 COPY live_trading_production.py .
-COPY src/ src/
-
-# Copy regime model files (numpy-only: weights + centers + scaler)
-COPY models/ae_weights.npz models/centers.npy models/scaler_stats.npz models/
 
 # Create directories for logs and results
 RUN mkdir -p logs results
