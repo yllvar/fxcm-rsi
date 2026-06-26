@@ -54,19 +54,18 @@ PAIRS_CONFIG = {
     },
 }
 
-TP_PIPS = 20  # Fixed TP target (used in non-gap-fade safety fallback)
-MIN_SL_PIPS = 20  # Fixed SL distance (used in non-gap-fade safety fallback)
-VERSION = "7.3"  # Gap Fade - live price feed bar builder (zero API calls)
+VERSION = "7.4"  # Gap Fade - dead code cleanup
 COOLDOWN_MINUTES = 30  # Cooldown between signals on same pair
 CHECK_INTERVAL = 10  # Interval between signal checks (seconds)
 BAR_UPDATE_INTERVAL = 5  # Live bar polling interval (seconds)
 MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
 
 # Gap Fade Strategy Constants (validated 5/5 phases, +13.9pp edge)
-GAP_FADE_ENABLED = True  # Enable/disable gap fade strategy
 GAP_THRESHOLD_PIPS = 5.0  # Minimum gap size to trigger signal (pips)
 GAP_FADE_EXIT_BARS = 12  # Exit after N M5 bars (12 = 1 hour)
 GAP_FADE_MAX_AGE_BARS = 3  # Only trade gaps that appeared within last N M5 bars
+GAP_FADE_WIDE_SL_PIPS = 100.0  # Wide safety SL (not used for exit, only disaster protection)
+GAP_FADE_WIDE_TP_PIPS = 100.0  # Wide safety TP (not used for exit, only disaster protection)
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
 PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
@@ -99,13 +98,18 @@ class RSILiveTrader:
         self.trade_history = []
         
         # Position tracking
-        self.position_sl_pips = {}  # {trade_id: sl_pips} fallback for non-gap-fade
         self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
         self.gap_fade_entries = {}  # {instrument: {'entry_time': datetime, 'gap_size': float, 'order_id': str}}
         
         # Live price feed bar builder — tracks M5 bars from Bid stream (zero API calls)
         self.live_bars = {}  # {instrument: {prev_close, open, high, low, close, bar_start, bar_count, initialized}}
         self.last_bar_update = {}  # {instrument: datetime} — when we last verified bar sync
+        
+        # Self-diagnostic tracking
+        self._check_cycle_count = 0          # total check_signals cycles executed
+        self._last_bar_boundary_time = {}    # {instrument: datetime} — when each pair last saw M5 boundary
+        self._last_gap_detected_time = None  # when any gap >= threshold was last detected
+        self._last_gap_fired_time = None     # when gap trade was last executed
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -308,7 +312,8 @@ class RSILiveTrader:
             bars['low'] = bid
             bars['bar_start'] = bar_boundary
             bars['bar_count'] += 1
-            logger.info(f"{instrument}: New M5 bar at {bar_boundary} — prev_close={bars['prev_close']:.5f} open={bid:.5f}")
+            self._last_bar_boundary_time[instrument] = datetime.utcnow()
+            logger.info(f"{instrument}: New M5 bar at {bar_boundary} -- prev_close={bars['prev_close']:.5f} open={bid:.5f}")
         else:
             # Same bar: update high/low/close
             bars['high'] = max(bars['high'], bid)
@@ -405,6 +410,7 @@ class RSILiveTrader:
             logger.info(f"  Current open: {current_open:.5f}")
             logger.info(f"  Current bid: {entry_price:.5f}")
             logger.info(f"  Gap size: {gap_size:.1f}p (threshold: {GAP_THRESHOLD_PIPS}p)")
+            self._last_gap_detected_time = datetime.utcnow()
             
             return 'LONG', entry_price, gap_size
             
@@ -435,8 +441,8 @@ class RSILiveTrader:
             logger.error(f"Error getting positions: {e}")
             return []
     
-    def place_order(self, instrument, direction, sl_pips=None, level_type=None, entry_level=None):
-        """Place MARKET or LIMIT entry with TP/SL"""
+    def place_order(self, instrument, direction, sl_pips=None, entry_price=None):
+        """Place MARKET order for gap fade strategy. Wide SL/TP as safety net only; time-based exit handles closing."""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
@@ -454,12 +460,6 @@ class RSILiveTrader:
             amount = 100000  # Fixed 100K units per trade
             
             pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
-            
-            # v5.4: Use ATR-based SL (passed from signal) with minimum floor
-            if sl_pips is None:
-                sl_pips = MIN_SL_PIPS
-            
-            logger.info(f"  SL calculation: {sl_pips:.1f} pips (fixed)")
             
             # Safety-net: cancel any existing orders for this instrument
             # at FXCM before placing a new one (prevents orphan pileup)
@@ -497,25 +497,15 @@ class RSILiveTrader:
             except Exception as e:
                 logger.warning(f"[SAFETY] Cleanup failed for {instrument}: {e} - proceeding anyway")
 
-            # GAP FADE: no SL, very wide SL as safety, time-based exit
-            is_gap_fade = level_type == 'GAP_FADE'
+            # Gap fade: wide SL/TP as disaster safety, time-based exit handles closing
+            sl_pips = GAP_FADE_WIDE_SL_PIPS
+            tp_pips = GAP_FADE_WIDE_TP_PIPS
             
             # MARKET order at current price
-            entry_price = offer.ask if direction == 'LONG' else offer.bid
+            if entry_price is None:
+                entry_price = offer.ask if direction == 'LONG' else offer.bid
             order_type = fxcorepy.Constants.Orders.MARKET_OPEN
-            label = "MARKET"
 
-            if is_gap_fade:
-                # Gap fade: very wide SL (100 pips) as safety, no TP (time-based exit)
-                sl_pips = 100.0
-                tp_pips = 100.0  # Very wide TP - let time exit handle it
-                logger.info(f"  GAP FADE MODE: No SL/TP - time-based exit after {GAP_FADE_EXIT_BARS} bars")
-            else:
-                # Normal mode: use fixed SL with floor
-                if sl_pips is None:
-                    sl_pips = MIN_SL_PIPS
-                tp_pips = TP_PIPS
-            
             if direction == 'LONG':
                 sl_price = entry_price - (sl_pips * pip_mult)
                 tp_price = entry_price + (tp_pips * pip_mult)
@@ -526,15 +516,11 @@ class RSILiveTrader:
                 buy_sell = fxcorepy.Constants.SELL
             
             logger.info(f"\n{'='*60}")
-            logger.info(f"{label} ORDER: {instrument} {direction}")
+            logger.info(f"MARKET ORDER: {instrument} {direction}")
             logger.info(f"{'='*60}")
             logger.info(f"  Entry: {entry_price:.5f}")
-            if is_gap_fade:
-                logger.info(f"  TP: {tp_price:.5f} (wide - time-based exit)")
-                logger.info(f"  SL: {sl_price:.5f} (wide - safety only)")
-            else:
-                logger.info(f"  TP: {tp_price:.5f} ({tp_pips} pips)")
-                logger.info(f"  SL: {sl_price:.5f} ({sl_pips:.1f} pips)")
+            logger.info(f"  TP: {tp_price:.5f} (wide safety only)")
+            logger.info(f"  SL: {sl_price:.5f} (wide safety only)")
             logger.info(f"  Amount: {amount} units")
             
             request = self.fx.create_order_request(
@@ -581,7 +567,7 @@ class RSILiveTrader:
             if "not available for trading" in err_msg:
                 logger.warning(f"[WARN] {instrument}: Trading blocked by account - demo accounts often have trading disabled. Consider opening a new demo account or using a live account.")
             else:
-                logger.error(f"Order FAILED: {instrument} {direction} entry={entry_price:.5f} sl={sl_price:.5f} tp={tp_price:.5f} amount={amount} type={level_type}")
+                logger.error(f"Order FAILED: {instrument} {direction} entry={entry_price}")
                 import traceback
                 traceback.print_exc()
             return None
@@ -590,6 +576,31 @@ class RSILiveTrader:
         """Check for signals on all pairs - Gap Fade Strategy"""
         results = []
         self._signal_fired_this_cycle = False  # Reset correlation filter for this cycle
+        self._check_cycle_count += 1
+        
+        # Self-diagnostic: log bar state summary every 5 cycles (~50 seconds)
+        if self._check_cycle_count % 5 == 0:
+            for pair in PAIRS:
+                bars = self.live_bars.get(pair, {})
+                if not bars.get('initialized'):
+                    continue
+                age_sec = (datetime.utcnow() - bars['bar_start']).total_seconds()
+                gap_pips = (bars['open'] - bars['prev_close']) / PAIRS_CONFIG.get(pair, {}).get('pip_mult', 0.01) if bars['prev_close'] else 0
+                logger.info(f"[BAR STATE] {pair}: bar_age={age_sec:.0f}s open={bars['open']:.5f} prev_close={bars['prev_close']:.5f} gap={gap_pips:+.1f}p close={bars['close']:.5f}")
+            
+            # Stale bar warning: no M5 boundary in > 6 minutes
+            for pair in PAIRS:
+                last_boundary = self._last_bar_boundary_time.get(pair)
+                if last_boundary:
+                    mins_since = (datetime.utcnow() - last_boundary).total_seconds() / 60
+                    if mins_since > 6:
+                        logger.warning(f"[WARN] {pair}: No M5 bar boundary in {mins_since:.0f} minutes -- bar builder may be stuck")
+            
+            # Quiet market warning: no gap signal in > 12 hours
+            if self._last_gap_detected_time is not None:
+                hours_since = (datetime.utcnow() - self._last_gap_detected_time).total_seconds() / 3600
+                if hours_since > 12:
+                    logger.info(f"[DIAG] No gap detected in {hours_since:.1f}h -- market quiet or bar builder stale")
         
         # Check global position limit
         all_positions = self.get_open_positions()
@@ -627,59 +638,55 @@ class RSILiveTrader:
                 continue
             
             # GAP FADE SIGNAL
-            if GAP_FADE_ENABLED:
-                signal, entry_price, gap_size = self.detect_gap_signal(instrument)
+            signal, entry_price, gap_size = self.detect_gap_signal(instrument)
+            
+            if signal:
+                # Check spread
+                if spread > PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0):
+                    logger.info(f"{instrument}: Spread too wide ({spread:.1f}p), skipping gap fade")
+                    results.append({'instrument': instrument, 'status': 'wide_spread'})
+                    continue
                 
-                if signal:
-                    # Check spread
-                    if spread > PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0):
-                        logger.info(f"{instrument}: Spread too wide ({spread:.1f}p), skipping gap fade")
-                        results.append({'instrument': instrument, 'status': 'wide_spread'})
-                        continue
-                    
-                    # Check cooldown
-                    last_time = self.last_signal_time.get(instrument)
-                    if last_time and (datetime.now() - last_time).total_seconds() < COOLDOWN_MINUTES * 60:
-                        logger.info(f"{instrument}: Cooldown active, skipping gap fade")
-                        results.append({'instrument': instrument, 'status': 'cooldown'})
-                        continue
-                    
-                    # Execute gap fade trade (MARKET order, no SL, fixed TP)
-                    logger.info(f"\n{'='*60}")
-                    logger.info(f"EXECUTING GAP FADE TRADE: {instrument} {signal}")
-                    logger.info(f"{'='*60}")
-                    
-                    order_id = self.place_order(
-                        instrument, 
-                        signal, 
-                        sl_pips=None,  # No SL for gap fade
-                        level_type='GAP_FADE', 
-                        entry_level=entry_price
-                    )
-                    
-                    if order_id:
-                        self._signal_fired_this_cycle = True
-                        self.last_signal_time[instrument] = datetime.now()
-                        self.total_signals += 1
-                        # Track gap fade entry time for time-based exit
-                        if not hasattr(self, 'gap_fade_entries'):
-                            self.gap_fade_entries = {}
-                        self.gap_fade_entries[instrument] = {
-                            'entry_time': datetime.now(),
-                            'gap_size': gap_size,
-                            'order_id': order_id
-                        }
-                        results.append({
-                            'instrument': instrument,
-                            'status': 'executed',
-                            'signal': signal,
-                            'gap_size': gap_size,
-                            'order_id': order_id,
-                        })
-                    else:
-                        results.append({'instrument': instrument, 'status': 'failed', 'signal': signal})
+                # Check cooldown
+                last_time = self.last_signal_time.get(instrument)
+                if last_time and (datetime.now() - last_time).total_seconds() < COOLDOWN_MINUTES * 60:
+                    logger.info(f"{instrument}: Cooldown active, skipping gap fade")
+                    results.append({'instrument': instrument, 'status': 'cooldown'})
+                    continue
+                
+                # Execute gap fade trade (MARKET order, no SL/TP, time-based exit)
+                logger.info(f"\n{'='*60}")
+                logger.info(f"EXECUTING GAP FADE TRADE: {instrument} {signal}")
+                logger.info(f"{'='*60}")
+                
+                order_id = self.place_order(
+                    instrument, 
+                    signal,
+                    entry_price=entry_price
+                )
+                
+                if order_id:
+                    self._signal_fired_this_cycle = True
+                    self.last_signal_time[instrument] = datetime.now()
+                    self._last_gap_fired_time = datetime.utcnow()
+                    self.total_signals += 1
+                    # Track gap fade entry time for time-based exit
+                    self.gap_fade_entries[instrument] = {
+                        'entry_time': datetime.now(),
+                        'gap_size': gap_size,
+                        'order_id': order_id
+                    }
+                    results.append({
+                        'instrument': instrument,
+                        'status': 'executed',
+                        'signal': signal,
+                        'gap_size': gap_size,
+                        'order_id': order_id,
+                    })
                 else:
-                    logger.info(f"{instrument}: No gap fade signal (threshold: {GAP_THRESHOLD_PIPS}p)")
+                    results.append({'instrument': instrument, 'status': 'failed', 'signal': signal})
+            else:
+                logger.info(f"{instrument}: No gap fade signal (threshold: {GAP_THRESHOLD_PIPS}p)")
             
             results.append({'instrument': instrument, 'status': 'no_signal'})
         
@@ -745,15 +752,6 @@ class RSILiveTrader:
                     direction = 1 if 'B' in buy_sell else -1
                     entry_rate = trade.open_rate
                     
-                    # v5.4: Use position-specific SL (ATR-based) with MIN_SL_PIPS fallback
-                    # Try trade_id first, then instrument (legacy), then default
-                    current_sl_pips = self.position_sl_pips.get(trade_id)
-                    if current_sl_pips is None:
-                        current_sl_pips = self.position_sl_pips.get(instrument, MIN_SL_PIPS)
-                        if current_sl_pips != MIN_SL_PIPS:
-                            # Migrate from instrument key to trade_id key
-                            self.position_sl_pips[trade_id] = current_sl_pips
-                    
                     offer = None
                     for j in range(open_offers.size):
                         o = open_offers.get_row(j)
@@ -768,7 +766,6 @@ class RSILiveTrader:
                     pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
                     pnl_pips = (current_rate - entry_rate) / pip_mult * direction
                     
-                    
                     # Record position state
                     position_record = {
                         'timestamp': datetime.now().isoformat(),
@@ -779,17 +776,14 @@ class RSILiveTrader:
                         'current_rate': float(current_rate),
                         'amount': abs(trade.amount),
                         'pnl_pips': round(pnl_pips, 2),
-                        'pnl_dollars': 0,
-                        'tp_pips': TP_PIPS,
-                        'sl_pips': current_sl_pips,
-                        'status': 'TP' if pnl_pips >= TP_PIPS else ('SL' if pnl_pips <= -current_sl_pips else 'OPEN')
+                        'status': 'OPEN'
                     }
                     
                     # Save position snapshot
                     self._save_position_snapshot(position_record)
                     
-                    # Check for gap fade time-based exit
-                    gap_fade_info = getattr(self, 'gap_fade_entries', {}).get(instrument)
+                    # Gap fade time-based exit
+                    gap_fade_info = self.gap_fade_entries.get(instrument)
                     if gap_fade_info:
                         entry_time = gap_fade_info.get('entry_time')
                         if entry_time:
@@ -797,28 +791,11 @@ class RSILiveTrader:
                             if minutes_held >= GAP_FADE_EXIT_BARS * 5:
                                 logger.info(f"{instrument} [TID:{trade_id}]: GAP FADE TIME EXIT - {minutes_held:.0f} min held (exit at {GAP_FADE_EXIT_BARS * 5} min) - CLOSING")
                                 self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                                self.position_sl_pips.pop(trade_id, None)
-                                self.position_sl_pips.pop(instrument, None)
-                                if hasattr(self, 'gap_fade_entries') and instrument in self.gap_fade_entries:
-                                    del self.gap_fade_entries[instrument]
+                                del self.gap_fade_entries[instrument]
                                 continue
                             else:
                                 logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f}, held {minutes_held:.0f}/{GAP_FADE_EXIT_BARS * 5} min)")
                                 continue
-                    
-                    # TP/SL only for non-gap-fade trades
-                    if pnl_pips >= TP_PIPS:
-                        logger.info(f"{instrument} [TID:{trade_id}]: TP HIT +{pnl_pips:.1f} pips - CLOSING")
-                        self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                        self.position_sl_pips.pop(trade_id, None)
-                        self.position_sl_pips.pop(instrument, None)
-                    elif pnl_pips <= -current_sl_pips:
-                        logger.info(f"{instrument} [TID:{trade_id}]: SL HIT {pnl_pips:.1f} pips - CLOSING")
-                        self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                        self.position_sl_pips.pop(trade_id, None)
-                        self.position_sl_pips.pop(instrument, None)
-                    else:
-                        logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f}, SL={current_sl_pips:.1f} pips)")
                     
                 except Exception as trade_err:
                     logger.error(f"Error managing trade {trade_id}: {trade_err}")
@@ -1020,28 +997,10 @@ class RSILiveTrader:
         try:
             all_pos = self.get_open_positions()
             logger.info(f"Startup: {len(all_pos)} open/pending positions across all pairs")
+            for pos in all_pos:
+                logger.info(f"  Existing: {pos['instrument']} {pos['direction']} TID:{pos['trade_id']}")
         except Exception as e:
             logger.warning(f"Startup position count skipped: {e}")
-        
-        # Close any legacy positions from previous strategy (clean slate)
-        try:
-            trades_table = self.fx.get_table(ForexConnect.TRADES)
-            closed_legacy = 0
-            for i in range(trades_table.size):
-                trade = trades_table.get_row(i)
-                if trade.instrument in PAIRS:
-                    buy_sell = str(trade.buy_sell).upper() if hasattr(trade, 'buy_sell') else 'B'
-                    direction = 1 if 'B' in buy_sell else -1
-                    try:
-                        self.close_position(trade.instrument, trade.amount, direction, trade, 0)
-                        closed_legacy += 1
-                        logger.info(f"Closed legacy position: {trade.instrument} TID:{trade.trade_id}")
-                    except Exception as close_err:
-                        logger.error(f"Failed to close legacy {trade.instrument} TID:{trade.trade_id}: {close_err}")
-            if closed_legacy > 0:
-                logger.info(f"[STARTUP] Closed {closed_legacy} legacy positions - clean slate for gap fade")
-        except Exception as e:
-            logger.debug(f"Legacy position cleanup skipped: {e}")
         
         logger.info("Starting main trading loop")
         
