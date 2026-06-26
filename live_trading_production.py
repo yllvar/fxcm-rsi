@@ -375,6 +375,10 @@ class RSILiveTrader:
             bars['low'] = bid
             bars['bar_start'] = bar_boundary
             bars['bar_count'] += 1
+            logger.info(
+                f"{instrument}: [M5] new bar at {bar_boundary.strftime('%H:%M')} "
+                f"prev_close={bars['prev_close']:.5f} open={bid:.5f}"
+            )
         else:
             bars['high'] = max(bars['high'], bid)
             bars['low'] = min(bars['low'], bid)
@@ -430,6 +434,7 @@ class RSILiveTrader:
         Returns: ('SHORT', entry_price) or (None, None)
         """
         if instrument not in self.h1_bars or not self.h1_bars[instrument].get('initialized'):
+            logger.info(f"{instrument}: [SIGNAL] H1 bar state NOT initialized — cannot evaluate")
             return None, None
 
         h1 = self.h1_bars[instrument]
@@ -437,30 +442,47 @@ class RSILiveTrader:
         prev_prev = h1.get('prev_prev_bar')
 
         if not prev or not prev_prev:
+            logger.info(f"{instrument}: [SIGNAL] prev_bar or prev_prev_bar is None")
             return None, None
 
         prev_open = prev['open']
-        prev_range = prev['high'] - prev['low']
+        prev_close = prev['close']
+        prev_high = prev['high']
+        prev_low = prev['low']
+        prev_range = prev_high - prev_low
         entry_level = prev_open - prev_range * SCALE
 
-        if prev['close'] < entry_level:
+        logger.info(
+            f"{instrument}: [SIGNAL] prev_O={prev_open:.5f} prev_C={prev_close:.5f} "
+            f"prev_H={prev_high:.5f} prev_L={prev_low:.5f} prev_range={prev_range:.5f} "
+            f"entry_level={entry_level:.5f} (O-{SCALE}*R) "
+            f"gap={prev_close - entry_level:+.5f}p"
+        )
+
+        if prev_close < entry_level:
             entry_hour = datetime.utcnow().hour
+            logger.info(
+                f"{instrument}: [SIGNAL] prev_C={prev_close:.5f} < entry_level={entry_level:.5f} "
+                f"--> SIGNAL FIRED (entry_hour={entry_hour})"
+            )
             if entry_hour in SKIP_HOURS:
-                logger.info(f"{instrument}: Signal fired but hour {entry_hour} in skip list")
+                logger.info(f"{instrument}: [SIGNAL] hour {entry_hour} in skip list {SKIP_HOURS} — rejected")
                 return None, None
 
             offer = self.get_offer(instrument)
             if offer is None:
+                logger.info(f"{instrument}: [SIGNAL] no offer available for entry")
                 return None, None
 
             entry_price = offer.bid
             logger.info(
-                f"{instrument}: ORB-SHORT signal -- "
-                f"prev_close={prev['close']:.5f} < entry_level={entry_level:.5f} "
-                f"(prev_O={prev_open:.5f} - {SCALE}*prev_range={prev_range:.5f})"
+                f"{instrument}: *** ORB-SHORT ENTRY *** "
+                f"bid={entry_price:.5f} SL={entry_price + PAIRS_CONFIG[instrument]['sl_pips'] * PAIRS_CONFIG[instrument]['pip_mult']:.5f} "
+                f"TP={entry_price - PAIRS_CONFIG[instrument]['tp_pips'] * PAIRS_CONFIG[instrument]['pip_mult']:.5f}"
             )
             return 'SHORT', entry_price
 
+        logger.info(f"{instrument}: [SIGNAL] no signal — prev_C={prev_close:.5f} >= entry_level={entry_level:.5f}")
         return None, None
 
     def get_open_positions(self, instrument=None):
@@ -599,25 +621,29 @@ class RSILiveTrader:
         self._check_cycle_count = getattr(self, '_check_cycle_count', 0) + 1
 
         all_positions = self.get_open_positions()
-        if len(all_positions) >= MAX_OPEN_POSITIONS:
-            logger.info(f"Max positions reached ({MAX_OPEN_POSITIONS}), skipping")
+        pos_count = len(all_positions)
+        if pos_count >= MAX_OPEN_POSITIONS:
+            logger.info(f"[STATUS] Max positions reached ({MAX_OPEN_POSITIONS}), skipping signal check")
             return results
 
         for pair in PAIRS:
             offer = self.get_offer(pair)
             if offer is None:
+                logger.info(f"{pair}: [STATUS] no offer available")
                 results.append({'instrument': pair, 'status': 'no_offer'})
                 continue
 
             spread = (offer.ask - offer.bid) * 100
             max_spread = PAIRS_CONFIG[pair]['max_spread']
             if spread > max_spread:
-                logger.info(f"{pair}: Spread {spread:.1f}p > {max_spread}p, skipping")
+                logger.info(f"{pair}: [STATUS] SPREAD {spread:.1f}p > {max_spread}p SKIP")
                 results.append({'instrument': pair, 'status': 'wide_spread'})
                 continue
 
             positions = self.get_open_positions(pair)
             if len(positions) > 0:
+                pos = positions[0]
+                logger.info(f"{pair}: [STATUS] HAS POSITION {pos['direction']} TID:{pos['trade_id']}")
                 results.append({'instrument': pair, 'status': 'has_position'})
                 continue
 
@@ -629,11 +655,12 @@ class RSILiveTrader:
             # Cooldown check
             last_time = self.last_signal_time.get(pair)
             if last_time and (datetime.now() - last_time).total_seconds() < COOLDOWN_MINUTES * 60:
-                logger.info(f"{pair}: Cooldown active, skipping")
+                remaining = COOLDOWN_MINUTES - (datetime.now() - last_time).total_seconds() / 60
+                logger.info(f"{pair}: [STATUS] COOLDOWN active ({remaining:.0f}min remaining)")
                 results.append({'instrument': pair, 'status': 'cooldown'})
                 continue
 
-            logger.info(f"EXECUTING ORB-SHORT: {pair}")
+            logger.info(f"[EXEC] ORB-SHORT: {pair}")
             order_id = self.place_order(pair, sig, entry_price=entry_price)
 
             if order_id:
@@ -676,6 +703,7 @@ class RSILiveTrader:
         try:
             trades = self.fx.get_table(ForexConnect.TRADES)
             if trades.size == 0:
+                logger.info("[POS] No open trades")
                 return
             open_offers = self.fx.get_table(ForexConnect.OFFERS)
             accounts = self.fx.get_table(ForexConnect.ACCOUNTS)
@@ -683,6 +711,7 @@ class RSILiveTrader:
             if not account:
                 return
 
+            logger.info(f"[POS] {trades.size} open trade(s) — checking time-based exit")
             for i in range(trades.size):
                 try:
                     trade = trades.get_row(i)
@@ -703,6 +732,7 @@ class RSILiveTrader:
                             offer = o
                             break
                     if not offer:
+                        logger.info(f"{instrument} [TID:{trade_id}]: offer not found — cannot monitor")
                         continue
 
                     current_rate = offer.bid if direction > 0 else offer.ask
@@ -717,16 +747,26 @@ class RSILiveTrader:
                             minutes_held = (datetime.now() - entry_time).total_seconds() / 60
                             max_hold_minutes = MAX_HOLD_HOURS * 60
                             if minutes_held >= max_hold_minutes:
-                                logger.info(f"{instrument} [TID:{trade_id}]: TIME EXIT - {minutes_held:.0f} min held")
+                                logger.info(
+                                    f"{instrument} [TID:{trade_id}]: TIME EXIT triggered "
+                                    f"{minutes_held:.0f}min >= {max_hold_minutes}min"
+                                )
                                 self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
                                 del self.entries[instrument]
                                 continue
                             else:
                                 logger.info(
                                     f"{instrument} [TID:{trade_id}]: P/L={pnl_pips:+.1f}p "
-                                    f"held={minutes_held:.0f}/{max_hold_minutes}min"
+                                    f"held={minutes_held:.0f}/{max_hold_minutes}min "
+                                    f"entry={entry_rate:.5f} current={current_rate:.5f}"
                                 )
                                 continue
+                    else:
+                        logger.info(
+                            f"{instrument} [TID:{trade_id}]: P/L={pnl_pips:+.1f}p "
+                            f"entry={entry_rate:.5f} current={current_rate:.5f} "
+                            f"(no entry_info — cannot track time exit)"
+                        )
 
                 except Exception as trade_err:
                     logger.error(f"Error managing trade {trade_id}: {trade_err}")
@@ -843,6 +883,18 @@ class RSILiveTrader:
                 try:
                     now = datetime.now()
                     self.total_checks += 1
+
+                    # Heartbeat every 60 cycles (~10 min)
+                    if self.total_checks % 60 == 0:
+                        uptime_h = (now - self.start_time).total_seconds() / 3600
+                        pos_count = len(self.get_open_positions())
+                        last_signal = max(self.last_signal_time.values(), default=None)
+                        last_signal_ago = f"{(now - last_signal).total_seconds() / 60:.0f}min ago" if last_signal else "none"
+                        logger.info(
+                            f"[HEARTBEAT] cycle={self.total_checks} uptime={uptime_h:.1f}h "
+                            f"positions={pos_count} trades={self.total_trades} "
+                            f"signals={self.total_signals} last_signal={last_signal_ago}"
+                        )
 
                     # Update M5 bars from live bid stream
                     for pair in PAIRS:
