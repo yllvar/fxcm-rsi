@@ -104,6 +104,9 @@ class RSILiveTrader:
         # H1 bar state (built from M5 bars)
         self.h1_bars = {}
 
+        # Track which H1 boundary was last checked per pair (avoid redundant signal checks)
+        self._last_h1_signal_check = {}
+
         # Position tracking
         self.entries = {}
 
@@ -434,7 +437,7 @@ class RSILiveTrader:
         Returns: ('SHORT', entry_price) or (None, None)
         """
         if instrument not in self.h1_bars or not self.h1_bars[instrument].get('initialized'):
-            logger.info(f"{instrument}: [SIGNAL] H1 bar state NOT initialized — cannot evaluate")
+            logger.info(f"{instrument}: [SIGNAL] H1 bar state NOT initialized >> cannot evaluate")
             return None, None
 
         h1 = self.h1_bars[instrument]
@@ -466,7 +469,7 @@ class RSILiveTrader:
                 f"--> SIGNAL FIRED (entry_hour={entry_hour})"
             )
             if entry_hour in SKIP_HOURS:
-                logger.info(f"{instrument}: [SIGNAL] hour {entry_hour} in skip list {SKIP_HOURS} — rejected")
+                logger.info(f"{instrument}: [SIGNAL] hour {entry_hour} in skip list {SKIP_HOURS} >> rejected")
                 return None, None
 
             offer = self.get_offer(instrument)
@@ -482,7 +485,7 @@ class RSILiveTrader:
             )
             return 'SHORT', entry_price
 
-        logger.info(f"{instrument}: [SIGNAL] no signal — prev_C={prev_close:.5f} >= entry_level={entry_level:.5f}")
+        logger.info(f"{instrument}: [SIGNAL] no signal >> prev_C={prev_close:.5f} >= entry_level={entry_level:.5f}")
         return None, None
 
     def get_open_positions(self, instrument=None):
@@ -616,7 +619,7 @@ class RSILiveTrader:
             return None
 
     def check_signals(self):
-        """Check ORB-SHORT signal on all pairs."""
+        """Check ORB-SHORT signal on all pairs. Only evaluates at H1 boundaries."""
         results = []
         self._check_cycle_count = getattr(self, '_check_cycle_count', 0) + 1
 
@@ -629,7 +632,6 @@ class RSILiveTrader:
         for pair in PAIRS:
             offer = self.get_offer(pair)
             if offer is None:
-                logger.info(f"{pair}: [STATUS] no offer available")
                 results.append({'instrument': pair, 'status': 'no_offer'})
                 continue
 
@@ -647,7 +649,17 @@ class RSILiveTrader:
                 results.append({'instrument': pair, 'status': 'has_position'})
                 continue
 
+            # Only evaluate signal at H1 boundaries (when signal_checked_at changes)
+            h1 = self.h1_bars.get(pair, {})
+            last_checked = self._last_h1_signal_check.get(pair)
+            current_checked = h1.get('signal_checked_at')
+            if current_checked is None or current_checked == last_checked:
+                results.append({'instrument': pair, 'status': 'no_h1_update'})
+                continue
+
             sig, entry_price = self.detect_signal(pair)
+            self._last_h1_signal_check[pair] = current_checked
+
             if sig is None:
                 results.append({'instrument': pair, 'status': 'no_signal'})
                 continue
@@ -711,7 +723,7 @@ class RSILiveTrader:
             if not account:
                 return
 
-            logger.info(f"[POS] {trades.size} open trade(s) — checking time-based exit")
+            logger.info(f"[POS] {trades.size} open trade(s) >> checking time-based exit")
             for i in range(trades.size):
                 try:
                     trade = trades.get_row(i)
@@ -732,7 +744,7 @@ class RSILiveTrader:
                             offer = o
                             break
                     if not offer:
-                        logger.info(f"{instrument} [TID:{trade_id}]: offer not found — cannot monitor")
+                        logger.info(f"{instrument} [TID:{trade_id}]: offer not found >> cannot monitor")
                         continue
 
                     current_rate = offer.bid if direction > 0 else offer.ask
@@ -765,7 +777,7 @@ class RSILiveTrader:
                         logger.info(
                             f"{instrument} [TID:{trade_id}]: P/L={pnl_pips:+.1f}p "
                             f"entry={entry_rate:.5f} current={current_rate:.5f} "
-                            f"(no entry_info — cannot track time exit)"
+                            f"(no entry_info >> cannot track time exit)"
                         )
 
                 except Exception as trade_err:
