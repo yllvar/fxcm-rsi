@@ -198,7 +198,7 @@ class RSILiveTrader:
                 date_from = date_to - timedelta(hours=hours)
             else:
                 date_from = date_to - timedelta(days=days)
-            tf_lower = timeframe.lower()
+            tf_lower = timeframe.upper()
             if hasattr(self.fx, '_com'):
                 com = self.fx._com
                 if com is None or not hasattr(com, 'timeframe_factory') or com.timeframe_factory is None:
@@ -260,43 +260,100 @@ class RSILiveTrader:
         return seeded > 0
 
     def _seed_h1_bars(self):
-        """One-time H1 history fetch to initialize H1 bar state for each pair."""
+        """One-time H1 history fetch to initialize H1 bar state for each pair.
+        Falls back to building H1 from M5 data if the H1 API fails.
+        """
         logger.info("[SEED] Initializing H1 bar state from history...")
         for pair in PAIRS:
             try:
                 df = self.get_historical_data(pair, 'H1', hours=3)
-                if df is None or len(df) < 3:
-                    logger.error(f"[SEED] {pair}: insufficient H1 history")
+                if df is not None and len(df) >= 3:
+                    prev_prev = df.iloc[-3]
+                    prev = df.iloc[-2]
+                    current = df.iloc[-1]
+                    self.h1_bars[pair] = {
+                        'prev_bar': {
+                            'open': float(prev['Open']),
+                            'high': float(prev['High']),
+                            'low': float(prev['Low']),
+                            'close': float(prev['Close']),
+                        },
+                        'prev_prev_bar': {
+                            'open': float(prev_prev['Open']),
+                            'high': float(prev_prev['High']),
+                            'low': float(prev_prev['Low']),
+                            'close': float(prev_prev['Close']),
+                        },
+                        'current': {
+                            'open': float(current['Open']),
+                            'high': float(current['High']),
+                            'low': float(current['Low']),
+                            'close': float(current['Close']),
+                            'bar_start': df.index[-1],
+                        },
+                        'signal_checked_at': df.index[-2],
+                        'initialized': True,
+                    }
+                    logger.info(
+                        f"[SEED] {pair} (H1 API): prev_O={prev['Open']:.5f} "
+                        f"prevprev_O={prev_prev['Open']:.5f} "
+                        f"prev_range={prev['High'] - prev['Low']:.5f}"
+                    )
                     continue
-                prev_prev = df.iloc[-3]
-                prev = df.iloc[-2]
-                current = df.iloc[-1]
+
+                # Fallback: build H1 from M5 data
+                logger.info(f"[SEED] {pair}: H1 API unavailable, building from M5 data...")
+                df_m5 = self.get_historical_data(pair, 'M5', hours=3)
+                if df_m5 is None or len(df_m5) < 36:
+                    logger.error(f"[SEED] {pair}: insufficient M5 data for H1 fallback")
+                    continue
+
+                # Aggregate 12 M5 bars into 1 H1 bar
+                h1_bars_list = []
+                for i in range(0, len(df_m5) - 11, 12):
+                    chunk = df_m5.iloc[i:i + 12]
+                    h1_bars_list.append({
+                        'open': float(chunk['Open'].iloc[0]),
+                        'high': float(chunk['High'].max()),
+                        'low': float(chunk['Low'].min()),
+                        'close': float(chunk['Close'].iloc[-1]),
+                        'bar_start': chunk.index[0],
+                    })
+
+                if len(h1_bars_list) < 3:
+                    logger.error(f"[SEED] {pair}: not enough M5-derived H1 bars ({len(h1_bars_list)})")
+                    continue
+
+                prev_prev = h1_bars_list[-3]
+                prev = h1_bars_list[-2]
+                current = h1_bars_list[-1]
                 self.h1_bars[pair] = {
                     'prev_bar': {
-                        'open': float(prev['Open']),
-                        'high': float(prev['High']),
-                        'low': float(prev['Low']),
-                        'close': float(prev['Close']),
+                        'open': prev['open'],
+                        'high': prev['high'],
+                        'low': prev['low'],
+                        'close': prev['close'],
                     },
                     'prev_prev_bar': {
-                        'open': float(prev_prev['Open']),
-                        'high': float(prev_prev['High']),
-                        'low': float(prev_prev['Low']),
-                        'close': float(prev_prev['Close']),
+                        'open': prev_prev['open'],
+                        'high': prev_prev['high'],
+                        'low': prev_prev['low'],
+                        'close': prev_prev['close'],
                     },
                     'current': {
-                        'open': float(current['Open']),
-                        'high': float(current['High']),
-                        'low': float(current['Low']),
-                        'close': float(current['Close']),
-                        'bar_start': df.index[-1],
+                        'open': current['open'],
+                        'high': current['high'],
+                        'low': current['low'],
+                        'close': current['close'],
+                        'bar_start': current['bar_start'],
                     },
-                    'signal_checked_at': df.index[-2],
+                    'signal_checked_at': prev['bar_start'],
                     'initialized': True,
                 }
                 logger.info(
-                    f"[SEED] {pair}: prev_O={prev['Open']:.5f} prevprev_O={prev_prev['Open']:.5f} "
-                    f"prev_range={prev['High'] - prev['Low']:.5f}"
+                    f"[SEED] {pair} (M5 fallback): prev_O={prev['open']:.5f} "
+                    f"prevprev_O={prev_prev['open']:.5f} "
+                    f"prev_range={prev['high'] - prev['low']:.5f}"
                 )
             except Exception as e:
                 logger.error(f"[SEED] Failed to seed H1 for {pair}: {e}")
