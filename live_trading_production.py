@@ -308,7 +308,7 @@ class RSILiveTrader:
             bars['low'] = bid
             bars['bar_start'] = bar_boundary
             bars['bar_count'] += 1
-            logger.debug(f"{instrument}: New M5 bar at {bar_boundary} — prev_close={bars['prev_close']:.5f} open={bid:.5f}")
+            logger.info(f"{instrument}: New M5 bar at {bar_boundary} — prev_close={bars['prev_close']:.5f} open={bid:.5f}")
         else:
             # Same bar: update high/low/close
             bars['high'] = max(bars['high'], bid)
