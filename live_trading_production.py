@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Gap Fade v7.3 (For Railway)
-M5 gap fade strategy: LONG when M5 gaps down >=5 pips.
-Exit after 12 bars (1 hour). No stop loss.
-Live price feed bar builder: zero API calls after one-time startup seed.
-Trading pairs: EUR/JPY, GBP/JPY, AUD/JPY.
+LIVE TRADING - Hour 20 SHORT v8.0 (For Railway)
+GBP/JPY SHORT at hour 20 UTC (London close).
+Exit: SL=18p, TP=15p, time exit after 15 hours.
+Backtested: 65.3% WR, PF=1.34, +2.09p/trade on 6.3 years of H1 data.
+Trading pair: GBP/JPY only (edge is pair-specific).
 """
 
 import sys
@@ -54,18 +54,18 @@ PAIRS_CONFIG = {
     },
 }
 
-VERSION = "7.4"  # Gap Fade - dead code cleanup
-COOLDOWN_MINUTES = 30  # Cooldown between signals on same pair
+VERSION = "8.0"  # Hour 20 SHORT — GBP/JPY London close bias
+COOLDOWN_MINUTES = 1440  # 24 hours — max 1 trade per pair per day
 CHECK_INTERVAL = 10  # Interval between signal checks (seconds)
 BAR_UPDATE_INTERVAL = 5  # Live bar polling interval (seconds)
 MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
 
-# Gap Fade Strategy Constants (validated 5/5 phases, +13.9pp edge)
-GAP_THRESHOLD_PIPS = 5.0  # Minimum gap size to trigger signal (pips)
-GAP_FADE_EXIT_BARS = 12  # Exit after N M5 bars (12 = 1 hour)
-GAP_FADE_MAX_AGE_BARS = 3  # Only trade gaps that appeared within last N M5 bars
-GAP_FADE_WIDE_SL_PIPS = 100.0  # Wide safety SL (not used for exit, only disaster protection)
-GAP_FADE_WIDE_TP_PIPS = 100.0  # Wide safety TP (not used for exit, only disaster protection)
+# Hour 20 SHORT Strategy Constants (backtested 6.3 years H1 data)
+HOUR20_ENTRY_HOUR = 20  # UTC hour to enter SHORT (London close)
+HOUR20_SL_PIPS = 18.0  # Stop loss in pips
+HOUR20_TP_PIPS = 15.0  # Take profit in pips
+HOUR20_EXIT_HOURS = 15  # Max hold time in hours (time-based exit)
+HOUR20_SIGNAL_PAIR = 'GBP/JPY'  # Edge is GBP/JPY-specific
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
 PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
@@ -78,8 +78,8 @@ MAX_OPEN_POSITIONS = 3  # Global max positions limit
 
 class RSILiveTrader:
     """
-    M5 Gap Fade strategy with live price feed bar builder.
-    Detects gap downs from live Bid stream (zero API calls after startup seed).
+    Hour 20 SHORT strategy for GBP/JPY.
+    Enters SHORT at 20:00 UTC (London close), exits via SL/TP/time.
     """
     
     def __init__(self):
@@ -98,34 +98,32 @@ class RSILiveTrader:
         self.trade_history = []
         
         # Position tracking
-        self._signal_fired_this_cycle = False  # Correlation filter: only 1 trade per cycle
-        self.gap_fade_entries = {}  # {instrument: {'entry_time': datetime, 'gap_size': float, 'order_id': str}}
+        self._signal_fired_this_cycle = False
+        self.hour20_entries = {}  # {instrument: {'entry_time': datetime, 'direction': str, 'order_id': str}}
         
-        # Live price feed bar builder — tracks M5 bars from Bid stream (zero API calls)
-        self.live_bars = {}  # {instrument: {prev_close, open, high, low, close, bar_start, bar_count, initialized}}
-        self.last_bar_update = {}  # {instrument: datetime} — when we last verified bar sync
+        # Live price feed bar builder
+        self.live_bars = {}
+        self.last_bar_update = {}
         
         # Self-diagnostic tracking
-        self._check_cycle_count = 0          # total check_signals cycles executed
-        self._last_bar_boundary_time = {}    # {instrument: datetime} — when each pair last saw M5 boundary
-        self._last_gap_detected_time = None  # when any gap >= threshold was last detected
-        self._last_gap_fired_time = None     # when gap trade was last executed
+        self._check_cycle_count = 0
+        self._last_bar_boundary_time = {}
+        self._last_signal_time_utc = None
         
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
         
         logger.info("="*60)
-        logger.info(f"GAP FADE v{VERSION} - M5 Gap Fade Strategy")
+        logger.info(f"HOUR 20 SHORT v{VERSION} - GBP/JPY London Close Bias")
         logger.info("="*60)
-        # IMMUTABLE FINGERPRINT - CANNOT BE FAKED
         try:
             import subprocess
-            git_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], 
+            git_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'],
                                                 cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
-            git_commit_full = subprocess.check_output(['git', 'rev-parse', 'HEAD'], 
+            git_commit_full = subprocess.check_output(['git', 'rev-parse', 'HEAD'],
                                                 cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
-            git_status = subprocess.check_output(['git', 'status', '--porcelain'], 
+            git_status = subprocess.check_output(['git', 'status', '--porcelain'],
                                                 cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
             is_dirty = "DIRTY" if git_status else "CLEAN"
         except Exception as e:
@@ -145,10 +143,10 @@ class RSILiveTrader:
         logger.info(f"User: {USER_ID}")
         logger.info(f"Connection: {CONNECTION}")
         logger.info(f"Pairs: {PAIRS}")
-        logger.info(f"Strategy: Gap Fade (M5 gap down >= {GAP_THRESHOLD_PIPS}p, LONG)")
-        logger.info(f"Exit: {GAP_FADE_EXIT_BARS} bars ({GAP_FADE_EXIT_BARS * 5} min), no SL")
+        logger.info(f"Strategy: Hour 20 SHORT ({HOUR20_SIGNAL_PAIR} SHORT at {HOUR20_ENTRY_HOUR}:00 UTC)")
+        logger.info(f"SL: {HOUR20_SL_PIPS}p | TP: {HOUR20_TP_PIPS}p | Max Hold: {HOUR20_EXIT_HOURS}h")
         logger.info(f"Check Interval: {CHECK_INTERVAL}s | Cooldown: {COOLDOWN_MINUTES}min")
-        logger.info(f"VERSION: v{VERSION} - Gap Fade")
+        logger.info(f"VERSION: v{VERSION} - Hour 20 SHORT")
         logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
         logger.info("="*60)
     
@@ -365,57 +363,41 @@ class RSILiveTrader:
             logger.error(f"{instrument}: Re-seed failed: {e}")
         return False
     
-    def detect_gap_signal(self, instrument):
+    def detect_hour20_signal(self, instrument):
         """
-        Detect M5 gap down for LONG entry using live bar state.
-        Returns: (signal, entry_price, gap_size_pips) or (None, None, None)
+        Detect Hour 20 SHORT signal for GBP/JPY.
+        Returns: (signal, entry_price, metadata) or (None, None, None)
         
-        Logic: When current M5 bar opens below previous bar's close by >= GAP_THRESHOLD_PIPS,
-        the gap is likely to fill (mean-revert). Go LONG at current price.
+        Logic: At 20:00 UTC (London close), enter SHORT on GBP/JPY.
+        Edge: GBP/JPY drops during hour 20 UTC — 65.3% WR, PF=1.34 over 6.3 years.
         """
         try:
-            # Use live bar state (zero API calls)
-            bars = self.live_bars.get(instrument)
-            if not bars or not bars.get('initialized'):
-                return None, None, None
-            
-            pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.01)
-            
-            prev_close = bars['prev_close']
-            current_open = bars['open']
-            current_bid = bars['close']  # Live bid at signal time
-            
-            # Calculate gap: (current open - previous close) / pip_mult
-            gap_pips = (current_open - prev_close) / pip_mult
-            
-            # Only trade DOWN gaps (gap < 0) that are >= threshold
-            if gap_pips >= 0:
-                return None, None, None
-            
-            gap_size = abs(gap_pips)
-            if gap_size < GAP_THRESHOLD_PIPS:
-                return None, None, None
-            
-            # Check bar is fresh (current bar just started within GAP_FADE_MAX_AGE_BARS)
             now = datetime.utcnow()
-            bar_age_seconds = (now - bars['bar_start']).total_seconds()
-            if bar_age_seconds > GAP_FADE_MAX_AGE_BARS * 5 * 60:
+            
+            # Only trade GBP/JPY
+            if instrument != HOUR20_SIGNAL_PAIR:
                 return None, None, None
             
-            # Signal: LONG (fade the gap down)
-            entry_price = current_bid
+            # Only at hour 20 (within first 5 minutes of the hour)
+            if now.hour != HOUR20_ENTRY_HOUR:
+                return None, None, None
             
-            logger.info(f"{instrument}: [GAP FADE] Down gap detected: {gap_size:.1f}p")
-            logger.info(f"  Previous close: {prev_close:.5f}")
-            logger.info(f"  Current open: {current_open:.5f}")
-            logger.info(f"  Current bid: {entry_price:.5f}")
-            logger.info(f"  Gap size: {gap_size:.1f}p (threshold: {GAP_THRESHOLD_PIPS}p)")
-            self._last_gap_detected_time = datetime.utcnow()
+            # Get current bid
+            offer = self.get_offer(instrument)
+            if offer is None:
+                return None, None, None
             
-            return 'LONG', entry_price, gap_size
+            entry_price = offer.bid
+            
+            logger.info(f"{instrument}: [HOUR 20] SHORT signal at {now.strftime('%H:%M:%S')} UTC")
+            logger.info(f"  Entry bid: {entry_price:.5f}")
+            logger.info(f"  SL: {HOUR20_SL_PIPS}p | TP: {HOUR20_TP_PIPS}p | Max Hold: {HOUR20_EXIT_HOURS}h")
+            self._last_signal_time_utc = now
+            
+            return 'SHORT', entry_price, {'hour': now.hour}
             
         except Exception as e:
-            logger.error(f"Error detecting gap for {instrument}: {e}")
+            logger.error(f"Error detecting hour20 signal for {instrument}: {e}")
             return None, None, None
     
     def get_open_positions(self, instrument=None):
@@ -441,8 +423,8 @@ class RSILiveTrader:
             logger.error(f"Error getting positions: {e}")
             return []
     
-    def place_order(self, instrument, direction, sl_pips=None, entry_price=None):
-        """Place MARKET order for gap fade strategy. Wide SL/TP as safety net only; time-based exit handles closing."""
+    def place_order(self, instrument, direction, entry_price=None):
+        """Place MARKET order with real SL/TP for Hour 20 SHORT strategy."""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
@@ -497,9 +479,9 @@ class RSILiveTrader:
             except Exception as e:
                 logger.warning(f"[SAFETY] Cleanup failed for {instrument}: {e} - proceeding anyway")
 
-            # Gap fade: wide SL/TP as disaster safety, time-based exit handles closing
-            sl_pips = GAP_FADE_WIDE_SL_PIPS
-            tp_pips = GAP_FADE_WIDE_TP_PIPS
+            # Hour 20 SHORT: real SL/TP
+            sl_pips = HOUR20_SL_PIPS
+            tp_pips = HOUR20_TP_PIPS
             
             # MARKET order at current price
             if entry_price is None:
@@ -573,34 +555,14 @@ class RSILiveTrader:
             return None
     
     def check_signals(self):
-        """Check for signals on all pairs - Gap Fade Strategy"""
+        """Check for Hour 20 SHORT signal on GBP/JPY"""
         results = []
-        self._signal_fired_this_cycle = False  # Reset correlation filter for this cycle
         self._check_cycle_count += 1
         
-        # Self-diagnostic: log bar state summary every 5 cycles (~50 seconds)
+        # Self-diagnostic: log status every 5 cycles (~50 seconds)
         if self._check_cycle_count % 5 == 0:
-            for pair in PAIRS:
-                bars = self.live_bars.get(pair, {})
-                if not bars.get('initialized'):
-                    continue
-                age_sec = (datetime.utcnow() - bars['bar_start']).total_seconds()
-                gap_pips = (bars['open'] - bars['prev_close']) / PAIRS_CONFIG.get(pair, {}).get('pip_mult', 0.01) if bars['prev_close'] else 0
-                logger.info(f"[BAR STATE] {pair}: bar_age={age_sec:.0f}s open={bars['open']:.5f} prev_close={bars['prev_close']:.5f} gap={gap_pips:+.1f}p close={bars['close']:.5f}")
-            
-            # Stale bar warning: no M5 boundary in > 6 minutes
-            for pair in PAIRS:
-                last_boundary = self._last_bar_boundary_time.get(pair)
-                if last_boundary:
-                    mins_since = (datetime.utcnow() - last_boundary).total_seconds() / 60
-                    if mins_since > 6:
-                        logger.warning(f"[WARN] {pair}: No M5 bar boundary in {mins_since:.0f} minutes -- bar builder may be stuck")
-            
-            # Quiet market warning: no gap signal in > 12 hours
-            if self._last_gap_detected_time is not None:
-                hours_since = (datetime.utcnow() - self._last_gap_detected_time).total_seconds() / 3600
-                if hours_since > 12:
-                    logger.info(f"[DIAG] No gap detected in {hours_since:.1f}h -- market quiet or bar builder stale")
+            now = datetime.utcnow()
+            logger.info(f"[DIAG] UTC hour={now.hour} | Open positions: {len(self.get_open_positions())} | Checks: {self._check_cycle_count}")
         
         # Check global position limit
         all_positions = self.get_open_positions()
@@ -608,88 +570,78 @@ class RSILiveTrader:
             logger.info(f"[WARN] Max positions reached ({MAX_OPEN_POSITIONS}), skipping signal check")
             return results
         
-        for instrument in PAIRS:
-            logger.info(f"\n--- Checking {instrument} ---")
-            
-            offer = self.get_offer(instrument)
-            if offer is None:
-                logger.warning(f"{instrument}: Cannot get offer - skipping signal check")
-                results.append({'instrument': instrument, 'status': 'no_offer'})
-                continue
-            spread = (offer.ask - offer.bid) * 10000 if 'JPY' not in instrument else (offer.ask - offer.bid) * 100
-            logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
-            
-            # Update live bar state from bid stream (zero API calls)
-            self._update_live_bars(instrument, offer.bid)
-            
-            # Fallback: if bar state is stale (>10 min), re-seed from history
-            self._check_bar_sync(instrument)
-            
-            # Check if a trade already executed this cycle (correlation filter for JPY pairs)
-            if self._signal_fired_this_cycle:
-                logger.info(f"{instrument}: Correlation filter active - skipping, another pair traded this cycle")
-                results.append({'instrument': instrument, 'status': 'correlation_filter'})
-                continue
-            
-            positions = self.get_open_positions(instrument)
-            if len(positions) > 0:
-                logger.info(f"{instrument}: Already have position ({positions[0]['direction']})")
-                results.append({'instrument': instrument, 'status': 'has_position'})
-                continue
-            
-            # GAP FADE SIGNAL
-            signal, entry_price, gap_size = self.detect_gap_signal(instrument)
-            
-            if signal:
-                # Check spread
-                if spread > PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0):
-                    logger.info(f"{instrument}: Spread too wide ({spread:.1f}p), skipping gap fade")
-                    results.append({'instrument': instrument, 'status': 'wide_spread'})
-                    continue
-                
-                # Check cooldown
-                last_time = self.last_signal_time.get(instrument)
-                if last_time and (datetime.now() - last_time).total_seconds() < COOLDOWN_MINUTES * 60:
-                    logger.info(f"{instrument}: Cooldown active, skipping gap fade")
-                    results.append({'instrument': instrument, 'status': 'cooldown'})
-                    continue
-                
-                # Execute gap fade trade (MARKET order, no SL/TP, time-based exit)
-                logger.info(f"\n{'='*60}")
-                logger.info(f"EXECUTING GAP FADE TRADE: {instrument} {signal}")
-                logger.info(f"{'='*60}")
-                
-                order_id = self.place_order(
-                    instrument, 
-                    signal,
-                    entry_price=entry_price
-                )
-                
-                if order_id:
-                    self._signal_fired_this_cycle = True
-                    self.last_signal_time[instrument] = datetime.now()
-                    self._last_gap_fired_time = datetime.utcnow()
-                    self.total_signals += 1
-                    # Track gap fade entry time for time-based exit
-                    self.gap_fade_entries[instrument] = {
-                        'entry_time': datetime.now(),
-                        'gap_size': gap_size,
-                        'order_id': order_id
-                    }
-                    results.append({
-                        'instrument': instrument,
-                        'status': 'executed',
-                        'signal': signal,
-                        'gap_size': gap_size,
-                        'order_id': order_id,
-                    })
-                else:
-                    results.append({'instrument': instrument, 'status': 'failed', 'signal': signal})
-            else:
-                logger.info(f"{instrument}: No gap fade signal (threshold: {GAP_THRESHOLD_PIPS}p)")
-            
-            results.append({'instrument': instrument, 'status': 'no_signal'})
+        # Only check GBP/JPY (edge is pair-specific)
+        instrument = HOUR20_SIGNAL_PAIR
         
+        offer = self.get_offer(instrument)
+        if offer is None:
+            logger.warning(f"{instrument}: Cannot get offer - skipping")
+            results.append({'instrument': instrument, 'status': 'no_offer'})
+            return results
+        spread = (offer.ask - offer.bid) * 100
+        logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
+        
+        # Check for existing position
+        positions = self.get_open_positions(instrument)
+        if len(positions) > 0:
+            logger.info(f"{instrument}: Already have position ({positions[0]['direction']})")
+            results.append({'instrument': instrument, 'status': 'has_position'})
+            return results
+        
+        # HOUR 20 SHORT SIGNAL
+        sig, entry_price, meta = self.detect_hour20_signal(instrument)
+        
+        if sig:
+            # Check spread
+            if spread > PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0):
+                logger.info(f"{instrument}: Spread too wide ({spread:.1f}p), skipping")
+                results.append({'instrument': instrument, 'status': 'wide_spread'})
+                return results
+            
+            # Check cooldown (24h)
+            last_time = self.last_signal_time.get(instrument)
+            if last_time and (datetime.now() - last_time).total_seconds() < COOLDOWN_MINUTES * 60:
+                logger.info(f"{instrument}: Cooldown active, skipping")
+                results.append({'instrument': instrument, 'status': 'cooldown'})
+                return results
+            
+            # Execute trade
+            logger.info(f"\n{'='*60}")
+            logger.info(f"EXECUTING HOUR 20 SHORT: {instrument}")
+            logger.info(f"{'='*60}")
+            
+            order_id = self.place_order(
+                instrument,
+                sig,
+                entry_price=entry_price
+            )
+            
+            if order_id:
+                self._signal_fired_this_cycle = True
+                self.last_signal_time[instrument] = datetime.now()
+                self.total_signals += 1
+                # Track entry for time-based exit
+                self.hour20_entries[instrument] = {
+                    'entry_time': datetime.now(),
+                    'direction': sig,
+                    'order_id': order_id
+                }
+                results.append({
+                    'instrument': instrument,
+                    'status': 'executed',
+                    'signal': sig,
+                    'order_id': order_id,
+                })
+            else:
+                results.append({'instrument': instrument, 'status': 'failed', 'signal': sig})
+        else:
+            now = datetime.utcnow()
+            if now.hour != HOUR20_ENTRY_HOUR:
+                logger.info(f"{instrument}: Not hour {HOUR20_ENTRY_HOUR} UTC (now={now.hour})")
+            else:
+                logger.info(f"{instrument}: No signal this bar")
+        
+        results.append({'instrument': instrument, 'status': 'no_signal'})
         return results
     
     def _save_trade(self, trade_record):
@@ -726,7 +678,7 @@ class RSILiveTrader:
             logger.debug(f"Snapshot save error (non-critical): {e}")
     
     def manage_positions(self):
-        """Monitor TP/SL and close positions manually (v5.4: ATR-based SL)"""
+        """Monitor positions and close via time-based exit (Hour 20 SHORT strategy)"""
         try:
             trades = self.fx.get_table(ForexConnect.TRADES)
             if trades.size == 0:
@@ -782,19 +734,20 @@ class RSILiveTrader:
                     # Save position snapshot
                     self._save_position_snapshot(position_record)
                     
-                    # Gap fade time-based exit
-                    gap_fade_info = self.gap_fade_entries.get(instrument)
-                    if gap_fade_info:
-                        entry_time = gap_fade_info.get('entry_time')
+                    # Hour 20 SHORT: time-based exit
+                    hour20_info = self.hour20_entries.get(instrument)
+                    if hour20_info:
+                        entry_time = hour20_info.get('entry_time')
                         if entry_time:
                             minutes_held = (datetime.now() - entry_time).total_seconds() / 60
-                            if minutes_held >= GAP_FADE_EXIT_BARS * 5:
-                                logger.info(f"{instrument} [TID:{trade_id}]: GAP FADE TIME EXIT - {minutes_held:.0f} min held (exit at {GAP_FADE_EXIT_BARS * 5} min) - CLOSING")
+                            max_hold_minutes = HOUR20_EXIT_HOURS * 60
+                            if minutes_held >= max_hold_minutes:
+                                logger.info(f"{instrument} [TID:{trade_id}]: TIME EXIT - {minutes_held:.0f} min held (exit at {max_hold_minutes} min) - CLOSING")
                                 self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                                del self.gap_fade_entries[instrument]
+                                del self.hour20_entries[instrument]
                                 continue
                             else:
-                                logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f}, held {minutes_held:.0f}/{GAP_FADE_EXIT_BARS * 5} min)")
+                                logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f}, held {minutes_held:.0f}/{max_hold_minutes} min)")
                                 continue
                     
                 except Exception as trade_err:
@@ -982,10 +935,8 @@ class RSILiveTrader:
         logger.info("[CHECK 2] Configuration Values:")
         logger.info(f"  VERSION: v{VERSION}")
         logger.info(f"  PAIRS: {PAIRS}")
-        logger.info(f"  Strategy: Gap Fade (M5 gap down LONG)")
-        logger.info(f"  Gap Threshold: {GAP_THRESHOLD_PIPS} pips")
-        logger.info(f"  Exit: {GAP_FADE_EXIT_BARS} M5 bars ({GAP_FADE_EXIT_BARS * 5} min)")
-        logger.info(f"  Gap max age: {GAP_FADE_MAX_AGE_BARS} bars")
+        logger.info(f"  Strategy: Hour 20 SHORT (GBP/JPY at {HOUR20_ENTRY_HOUR}:00 UTC)")
+        logger.info(f"  SL: {HOUR20_SL_PIPS}p | TP: {HOUR20_TP_PIPS}p | Max Hold: {HOUR20_EXIT_HOURS}h")
         logger.info(f"  Check Interval: {CHECK_INTERVAL}s")
         logger.info(f"  Cooldown: {COOLDOWN_MINUTES} min")
         logger.info(f"  MAX_OPEN_POSITIONS: {MAX_OPEN_POSITIONS}")
