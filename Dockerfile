@@ -1,7 +1,7 @@
-ARG CACHE_BUST=20260625-v8
+ARG CACHE_BUST=20260625-v9
 FROM python:3.7-slim
 
-# Force rebuild v8 - gap fade strategy v7.0
+# Force rebuild v9 - ORB-SHORT strategy v9.0
 WORKDIR /app
 
 # Install system dependencies

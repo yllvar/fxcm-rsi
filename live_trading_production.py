@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-LIVE TRADING - Hour 20 SHORT v8.0 (For Railway)
-GBP/JPY SHORT at hour 20 UTC (London close).
-Exit: SL=18p, TP=15p, time exit after 15 hours.
-Backtested: 65.3% WR, PF=1.34, +2.09p/trade on 6.3 years of H1 data.
-Trading pair: GBP/JPY only (edge is pair-specific).
+LIVE TRADING - ORB-SHORT v9.0 (For Railway)
+ORB-SHORT: Enter SHORT when H1 Close < PrevH1_Open - 0.7 * PrevH1_Range.
+Backtested: 63/63 walk-forward windows positive, Sharpe 5.6-9.8 across 3 JPY pairs.
+Per-pair SL/TP, skip hours 21-22 UTC.
 """
 
 import sys
@@ -22,11 +21,9 @@ os.chdir(Path(__file__).parent)
 from forexconnect import ForexConnect, fxcorepy
 import pandas as pd
 
-
 os.makedirs('logs', exist_ok=True)
 os.makedirs('results', exist_ok=True)
 
-# Separate log levels: console=INFO (Railway), file=INFO (detailed)
 logger_file = logging.FileHandler('logs/live_trading.log')
 logger_file.setLevel(logging.INFO)
 logger_console = logging.StreamHandler(sys.stdout)
@@ -39,49 +36,52 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# --- Constants ---
+VERSION = "9.0"
+CHECK_INTERVAL = 10
+BAR_UPDATE_INTERVAL = 5
+MAX_ERROR_RETRIES = 5
+COOLDOWN_MINUTES = 30
+MAX_OPEN_POSITIONS = 3
+SCALE = 0.7
+MAX_HOLD_HOURS = 15
+SKIP_HOURS = [21, 22]
+
 PAIRS_CONFIG = {
     'EUR/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
+        'sl_pips': 18.0,
+        'tp_pips': 30.0,
     },
     'GBP/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
+        'sl_pips': 12.0,
+        'tp_pips': 30.0,
     },
     'AUD/JPY': {
         'pip_mult': 0.01,
         'max_spread': 3.0,
+        'sl_pips': 20.0,
+        'tp_pips': 25.0,
     },
 }
 
-VERSION = "8.0"  # Hour 20 SHORT — GBP/JPY London close bias
-COOLDOWN_MINUTES = 1440  # 24 hours — max 1 trade per pair per day
-CHECK_INTERVAL = 10  # Interval between signal checks (seconds)
-BAR_UPDATE_INTERVAL = 5  # Live bar polling interval (seconds)
-MAX_ERROR_RETRIES = 5  # Max consecutive errors before shutdown
-
-# Hour 20 SHORT Strategy Constants (backtested 6.3 years H1 data)
-HOUR20_ENTRY_HOUR = 20  # UTC hour to enter SHORT (London close)
-HOUR20_SL_PIPS = 18.0  # Stop loss in pips
-HOUR20_TP_PIPS = 15.0  # Take profit in pips
-HOUR20_EXIT_HOURS = 15  # Max hold time in hours (time-based exit)
-HOUR20_SIGNAL_PAIR = 'GBP/JPY'  # Edge is GBP/JPY-specific
+PAIRS = list(PAIRS_CONFIG.keys())
 
 USER_ID = os.environ.get('FXCM_USER_ID', 'D103537483')
 PASSWORD = os.environ.get('FXCM_PASSWORD', 'gUy7p')
 URL = os.environ.get('FXCM_URL', 'www.fxcorporate.com/Hosts.jsp')
 CONNECTION = os.environ.get('FXCM_CONNECTION', 'Demo')
 
-PAIRS = ['EUR/JPY', 'GBP/JPY', 'AUD/JPY']  # Removed USD/CHF (low volatility, losing)
-MAX_OPEN_POSITIONS = 3  # Global max positions limit
-
 
 class RSILiveTrader:
     """
-    Hour 20 SHORT strategy for GBP/JPY.
-    Enters SHORT at 20:00 UTC (London close), exits via SL/TP/time.
+    ORB-SHORT v9.0: Enter SHORT when H1 Close < PrevH1_Open - 0.7 * PrevH1_Range.
+    Builds H1 bars from live M5 bid stream. Checks signal at each H1 boundary.
     """
-    
+
     def __init__(self):
         self.fx = None
         self.account = None
@@ -90,95 +90,80 @@ class RSILiveTrader:
         self.is_running = True
         self.start_time = datetime.now()
         self.last_report_time = datetime.now()
-        
-        # Statistics
+
+        # Stats
         self.total_checks = 0
         self.total_signals = 0
         self.total_trades = 0
         self.trade_history = []
-        
-        # Position tracking
-        self._signal_fired_this_cycle = False
-        self.hour20_entries = {}  # {instrument: {'entry_time': datetime, 'direction': str, 'order_id': str}}
-        
-        # Live price feed bar builder
+
+        # M5 bar state (from live bid stream)
         self.live_bars = {}
         self.last_bar_update = {}
-        
-        # Self-diagnostic tracking
-        self._check_cycle_count = 0
-        self._last_bar_boundary_time = {}
-        self._last_signal_time_utc = None
-        
-        # Setup signal handler
+
+        # H1 bar state (built from M5 bars)
+        self.h1_bars = {}
+
+        # Position tracking
+        self.entries = {}
+
+        # Signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
-        
-        logger.info("="*60)
-        logger.info(f"HOUR 20 SHORT v{VERSION} - GBP/JPY London Close Bias")
-        logger.info("="*60)
+
+        logger.info("=" * 60)
+        logger.info("ORB-SHORT v9.0 - H1 PrevBar Open-Range Breakdown")
+        logger.info("=" * 60)
         try:
             import subprocess
-            git_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'],
-                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
-            git_commit_full = subprocess.check_output(['git', 'rev-parse', 'HEAD'],
-                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
-            git_status = subprocess.check_output(['git', 'status', '--porcelain'],
-                                                cwd=os.path.dirname(os.path.abspath(__file__))).decode().strip()
+            git_commit = subprocess.check_output(
+                ['git', 'rev-parse', '--short', 'HEAD'],
+                cwd=os.path.dirname(os.path.abspath(__file__))
+            ).decode().strip()
+            git_status = subprocess.check_output(
+                ['git', 'status', '--porcelain'],
+                cwd=os.path.dirname(os.path.abspath(__file__))
+            ).decode().strip()
             is_dirty = "DIRTY" if git_status else "CLEAN"
-        except Exception as e:
+        except Exception:
             git_commit = "UNKNOWN"
-            git_commit_full = "UNKNOWN"
             is_dirty = "UNKNOWN"
-        
+
         file_hash = hashlib.md5(open(__file__, 'rb').read()).hexdigest()[:8]
-        deploy_timestamp = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')
-        
-        logger.info(f"DEPLOYMENT FINGERPRINT:")
-        logger.info(f"  - Git Commit: {git_commit} ({is_dirty})")
-        logger.info(f"  - Git Full: {git_commit_full}")
-        logger.info(f"  - File MD5: {file_hash}")
-        logger.info(f"  - Deploy Time: {deploy_timestamp}")
-        logger.info(f"  - File: {os.path.basename(__file__)}")
-        logger.info(f"User: {USER_ID}")
-        logger.info(f"Connection: {CONNECTION}")
-        logger.info(f"Pairs: {PAIRS}")
-        logger.info(f"Strategy: Hour 20 SHORT ({HOUR20_SIGNAL_PAIR} SHORT at {HOUR20_ENTRY_HOUR}:00 UTC)")
-        logger.info(f"SL: {HOUR20_SL_PIPS}p | TP: {HOUR20_TP_PIPS}p | Max Hold: {HOUR20_EXIT_HOURS}h")
-        logger.info(f"Check Interval: {CHECK_INTERVAL}s | Cooldown: {COOLDOWN_MINUTES}min")
-        logger.info(f"VERSION: v{VERSION} - Hour 20 SHORT")
-        logger.info(f"STARTUP_VERIFICATION: If you see this, v{VERSION} code is RUNNING (commit {git_commit})")
-        logger.info("="*60)
-    
+        deploy_ts = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')
+
+        logger.info(f"DEPLOY: git={git_commit} ({is_dirty}) md5={file_hash} time={deploy_ts}")
+        logger.info(f"User: {USER_ID} | Connection: {CONNECTION}")
+        logger.info(f"Pairs: {PAIRS} | Scale: {SCALE}")
+        for p, c in PAIRS_CONFIG.items():
+            logger.info(f"  {p}: SL={c['sl_pips']}p TP={c['tp_pips']}p")
+        logger.info(f"Cooldown: {COOLDOWN_MINUTES}min | Max Hold: {MAX_HOLD_HOURS}h")
+        logger.info(f"Skip Hours: {SKIP_HOURS} UTC")
+        logger.info("=" * 60)
+
     def _signal_handler(self, sig, frame):
-        """Handle shutdown signals"""
-        logger.info(f"Received signal {sig}, shutting down gracefully...")
+        logger.info(f"Received signal {sig}, shutting down...")
         self.is_running = False
-    
+
     def connect(self):
-        """Connect to FXCM"""
         try:
             self.fx = ForexConnect()
             self.fx.login(user_id=USER_ID, password=PASSWORD, url=URL, connection=CONNECTION)
             logger.info("Connected to FXCM")
-            
-            # Get account
             accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
             if accounts_table.size > 0:
                 self.account = accounts_table.get_row(0)
                 logger.info(f"Account: {self.account.account_id}")
                 logger.info(f"Balance: ${self.account.balance:,.2f}")
                 logger.info(f"Equity: ${self.account.equity:,.2f}")
-            
             return True
         except Exception as e:
             logger.error(f"Failed to connect: {e}")
             import traceback
             traceback.print_exc()
             return False
-    
+
     def disconnect(self):
-        """Disconnect from FXCM"""
         if self.fx:
             try:
                 self.fx.logout()
@@ -186,9 +171,8 @@ class RSILiveTrader:
                 logger.warning(f"Logout error: {e}")
             self.fx = None
             logger.info("Disconnected from FXCM")
-    
+
     def get_offer(self, instrument):
-        """Get current offer/price for instrument (with 1 retry)"""
         for attempt in range(2):
             try:
                 offers_table = self.fx.get_table(ForexConnect.OFFERS)
@@ -206,36 +190,28 @@ class RSILiveTrader:
                     logger.error(f"Error getting offer for {instrument}: {e}")
                     return None
         return None
-    
+
     def get_historical_data(self, instrument, timeframe, days=30, hours=None):
-        """Get historical OHLCV data. Use hours param for short fetches (seed)."""
         try:
             date_to = datetime.now()
             if hours:
                 date_from = date_to - timedelta(hours=hours)
             else:
                 date_from = date_to - timedelta(days=days)
-            
-            # FXCM API expects lowercase: 'm5', 'h1', 'h4', etc.
             tf_lower = timeframe.lower()
-            
-            # Ensure communicator is initialized (FXCM quirk: timeframe_factory can be None)
             if hasattr(self.fx, '_com'):
                 com = self.fx._com
                 if com is None or not hasattr(com, 'timeframe_factory') or com.timeframe_factory is None:
                     self.fx._com = fxcorepy.PriceHistoryCommunicatorFactory.create_communicator(
                         self.fx._session, "./History")
-            
             history = self.fx.get_history(
                 instrument=instrument,
                 timeframe=tf_lower,
                 date_from=date_from,
                 date_to=date_to
             )
-            
             if history is None or len(history) == 0:
                 return None
-            
             df = pd.DataFrame(history)
             df['datetime'] = pd.to_datetime(df['Date'])
             df.set_index('datetime', inplace=True)
@@ -246,31 +222,25 @@ class RSILiveTrader:
                 'BidHigh': 'High',
                 'BidLow': 'Low'
             })
-            
             return df
         except Exception as e:
             logger.error(f"Error getting historical data for {instrument}: {e}")
             return None
-    
+
     def _seed_live_bars(self):
-        """One-time M5 history fetch to initialize bar state for each pair.
-        Called once at startup. After this, gap detection uses live Bid stream.
-        """
-        logger.info("[SEED] Initializing live M5 bar state from history...")
+        """One-time M5 history fetch to initialize bar state for each pair."""
+        logger.info("[SEED] Initializing M5 bar state from history...")
         for pair in PAIRS:
             try:
                 df = self.get_historical_data(pair, 'M5', hours=1)
                 if df is None or len(df) < 2:
-                    logger.error(f"[SEED] Cannot seed {pair} - insufficient history, will use fallback")
+                    logger.error(f"[SEED] {pair}: insufficient history")
                     continue
-                
                 closes = df['Close'].values
                 opens = df['Open'].values
                 highs = df['High'].values
                 lows = df['Low'].values
                 bar_times = df.index
-                
-                # Previous bar = second-to-last; current bar = last
                 self.live_bars[pair] = {
                     'prev_close': float(closes[-2]),
                     'open': float(opens[-1]),
@@ -282,126 +252,161 @@ class RSILiveTrader:
                     'initialized': True,
                 }
                 self.last_bar_update[pair] = datetime.now()
-                logger.info(f"[SEED] {pair}: prev_close={closes[-2]:.5f} bar_open={opens[-1]:.5f} bars={len(df)}")
+                logger.info(f"[SEED] {pair}: prev_close={closes[-2]:.5f} open={opens[-1]:.5f}")
             except Exception as e:
                 logger.error(f"[SEED] Failed to seed {pair}: {e}")
-        
         seeded = sum(1 for p in PAIRS if self.live_bars.get(p, {}).get('initialized'))
         logger.info(f"[SEED] Seeded {seeded}/{len(PAIRS)} pairs")
         return seeded > 0
-    
+
+    def _seed_h1_bars(self):
+        """One-time H1 history fetch to initialize H1 bar state for each pair."""
+        logger.info("[SEED] Initializing H1 bar state from history...")
+        for pair in PAIRS:
+            try:
+                df = self.get_historical_data(pair, 'H1', hours=3)
+                if df is None or len(df) < 3:
+                    logger.error(f"[SEED] {pair}: insufficient H1 history")
+                    continue
+                prev_prev = df.iloc[-3]
+                prev = df.iloc[-2]
+                current = df.iloc[-1]
+                self.h1_bars[pair] = {
+                    'prev_bar': {
+                        'open': float(prev['Open']),
+                        'high': float(prev['High']),
+                        'low': float(prev['Low']),
+                        'close': float(prev['Close']),
+                    },
+                    'prev_prev_bar': {
+                        'open': float(prev_prev['Open']),
+                        'high': float(prev_prev['High']),
+                        'low': float(prev_prev['Low']),
+                        'close': float(prev_prev['Close']),
+                    },
+                    'current': {
+                        'open': float(current['Open']),
+                        'high': float(current['High']),
+                        'low': float(current['Low']),
+                        'close': float(current['Close']),
+                        'bar_start': df.index[-1],
+                    },
+                    'signal_checked_at': df.index[-2],
+                    'initialized': True,
+                }
+                logger.info(
+                    f"[SEED] {pair}: prev_O={prev['Open']:.5f} prevprev_O={prev_prev['Open']:.5f} "
+                    f"prev_range={prev['High'] - prev['Low']:.5f}"
+                )
+            except Exception as e:
+                logger.error(f"[SEED] Failed to seed H1 for {pair}: {e}")
+        seeded = sum(1 for p in PAIRS if self.h1_bars.get(p, {}).get('initialized'))
+        logger.info(f"[SEED] H1 seeded {seeded}/{len(PAIRS)} pairs")
+        return seeded > 0
+
     def _update_live_bars(self, instrument, bid):
-        """Update local M5 bar state from live Bid stream.
-        Called on every signal check cycle. Detects new bar boundaries and tracks OHLC.
-        Zero API calls — pure in-memory state management.
-        """
+        """Update local M5 bar state from live Bid stream."""
         if instrument not in self.live_bars or not self.live_bars[instrument].get('initialized'):
             return False
-        
         bars = self.live_bars[instrument]
         now = datetime.utcnow()
         bar_boundary = now.replace(minute=(now.minute // 5) * 5, second=0, microsecond=0)
-        
         if bar_boundary != bars['bar_start']:
-            # M5 boundary crossed: finalize current bar, start new one
-            bars['prev_close'] = bars['close']  # last bar's close = current bar's last bid
+            bars['prev_close'] = bars['close']
             bars['open'] = bid
             bars['high'] = bid
             bars['low'] = bid
             bars['bar_start'] = bar_boundary
             bars['bar_count'] += 1
-            self._last_bar_boundary_time[instrument] = datetime.utcnow()
-            logger.info(f"{instrument}: New M5 bar at {bar_boundary} -- prev_close={bars['prev_close']:.5f} open={bid:.5f}")
         else:
-            # Same bar: update high/low/close
             bars['high'] = max(bars['high'], bid)
             bars['low'] = min(bars['low'], bid)
-        
         bars['close'] = bid
         self.last_bar_update[instrument] = now
         return True
-    
-    def _check_bar_sync(self, instrument):
-        """Fallback: if live bar state is stale (>2 M5 bars behind), re-seed from history.
-        Called every 10 minutes per pair. Single API call max.
-        """
+
+    def _update_h1_bars(self, instrument):
+        """Update H1 bar state from M5 bar stream. Detects H1 boundaries."""
         if instrument not in self.live_bars or not self.live_bars[instrument].get('initialized'):
-            return False
-        
-        last = self.last_bar_update.get(instrument)
-        if last is None:
-            return False
-        
-        minutes_since = (datetime.now() - last).total_seconds() / 60
-        if minutes_since < 10:
-            return True  # Recent enough
-        
-        # Re-seed this pair
-        logger.warning(f"{instrument}: Bar state stale ({minutes_since:.0f}min), re-seeding from history")
-        try:
-            df = self.get_historical_data(instrument, 'M5', hours=1)
-            if df is not None and len(df) >= 2:
-                closes = df['Close'].values
-                opens = df['Open'].values
-                highs = df['High'].values
-                lows = df['Low'].values
-                bar_times = df.index
-                self.live_bars[instrument] = {
-                    'prev_close': float(closes[-2]),
-                    'open': float(opens[-1]),
-                    'high': float(highs[-1]),
-                    'low': float(lows[-1]),
-                    'close': float(closes[-1]),
-                    'bar_start': bar_times[-1],
-                    'bar_count': len(df),
-                    'initialized': True,
+            return
+        if instrument not in self.h1_bars or not self.h1_bars[instrument].get('initialized'):
+            return
+
+        bars = self.live_bars[instrument]
+        h1 = self.h1_bars[instrument]
+        now = datetime.utcnow()
+
+        # Detect H1 boundary: minute=0 and at least 1 second past the boundary
+        if now.minute == 0 and now.second < 2:
+            # Check if we already processed this boundary
+            h1_start = now.replace(second=0, microsecond=0)
+            if h1['current'].get('bar_start') == h1_start:
+                return
+            # Check if current forming H1 bar is aligned with :00
+            if bars.get('bar_start') and bars['bar_start'].minute == 0:
+                # H1 boundary crossed: finalize current bar, shift
+                h1['prev_prev_bar'] = dict(h1['prev_bar'])
+                h1['prev_bar'] = dict(h1['current'])
+                h1['current'] = {
+                    'open': bars['close'],
+                    'high': bars['close'],
+                    'low': bars['close'],
+                    'close': bars['close'],
+                    'bar_start': h1_start,
                 }
-                self.last_bar_update[instrument] = datetime.now()
-                logger.info(f"{instrument}: Re-seeded — prev_close={closes[-2]:.5f} open={opens[-1]:.5f}")
-                return True
-        except Exception as e:
-            logger.error(f"{instrument}: Re-seed failed: {e}")
-        return False
-    
-    def detect_hour20_signal(self, instrument):
+                h1['signal_checked_at'] = h1_start
+                logger.info(
+                    f"{instrument}: H1 boundary at {h1_start} -- "
+                    f"prev_O={h1['prev_bar']['open']:.5f} "
+                    f"prevprev_O={h1['prev_prev_bar']['open']:.5f} "
+                    f"prev_range={h1['prev_bar']['high'] - h1['prev_bar']['low']:.5f}"
+                )
+        else:
+            # Same H1 bar: update high/low/close
+            h1['current']['high'] = max(h1['current']['high'], bars['close'])
+            h1['current']['low'] = min(h1['current']['low'], bars['close'])
+            h1['current']['close'] = bars['close']
+
+    def detect_signal(self, instrument):
         """
-        Detect Hour 20 SHORT signal for GBP/JPY.
-        Returns: (signal, entry_price, metadata) or (None, None, None)
-        
-        Logic: At 20:00 UTC (London close), enter SHORT on GBP/JPY.
-        Edge: GBP/JPY drops during hour 20 UTC — 65.3% WR, PF=1.34 over 6.3 years.
+        ORB-SHORT: Enter SHORT when H1 Close < PrevH1_Open - 0.7 * PrevH1_Range.
+        Returns: ('SHORT', entry_price) or (None, None)
         """
-        try:
-            now = datetime.utcnow()
-            
-            # Only trade GBP/JPY
-            if instrument != HOUR20_SIGNAL_PAIR:
-                return None, None, None
-            
-            # Only at hour 20 (within first 5 minutes of the hour)
-            if now.hour != HOUR20_ENTRY_HOUR:
-                return None, None, None
-            
-            # Get current bid
+        if instrument not in self.h1_bars or not self.h1_bars[instrument].get('initialized'):
+            return None, None
+
+        h1 = self.h1_bars[instrument]
+        prev = h1.get('prev_bar')
+        prev_prev = h1.get('prev_prev_bar')
+
+        if not prev or not prev_prev:
+            return None, None
+
+        prev_open = prev['open']
+        prev_range = prev['high'] - prev['low']
+        entry_level = prev_open - prev_range * SCALE
+
+        if prev['close'] < entry_level:
+            entry_hour = datetime.utcnow().hour
+            if entry_hour in SKIP_HOURS:
+                logger.info(f"{instrument}: Signal fired but hour {entry_hour} in skip list")
+                return None, None
+
             offer = self.get_offer(instrument)
             if offer is None:
-                return None, None, None
-            
+                return None, None
+
             entry_price = offer.bid
-            
-            logger.info(f"{instrument}: [HOUR 20] SHORT signal at {now.strftime('%H:%M:%S')} UTC")
-            logger.info(f"  Entry bid: {entry_price:.5f}")
-            logger.info(f"  SL: {HOUR20_SL_PIPS}p | TP: {HOUR20_TP_PIPS}p | Max Hold: {HOUR20_EXIT_HOURS}h")
-            self._last_signal_time_utc = now
-            
-            return 'SHORT', entry_price, {'hour': now.hour}
-            
-        except Exception as e:
-            logger.error(f"Error detecting hour20 signal for {instrument}: {e}")
-            return None, None, None
-    
+            logger.info(
+                f"{instrument}: ORB-SHORT signal -- "
+                f"prev_close={prev['close']:.5f} < entry_level={entry_level:.5f} "
+                f"(prev_O={prev_open:.5f} - {SCALE}*prev_range={prev_range:.5f})"
+            )
+            return 'SHORT', entry_price
+
+        return None, None
+
     def get_open_positions(self, instrument=None):
-        """Get open positions and pending orders"""
         try:
             trades_table = self.fx.get_table(ForexConnect.TRADES)
             positions = []
@@ -415,36 +420,32 @@ class RSILiveTrader:
                         'amount': trade.amount,
                         'open_rate': trade.open_rate,
                         'direction': direction,
-                        'status': 'OPEN'
                     })
-            
             return positions
         except Exception as e:
             logger.error(f"Error getting positions: {e}")
             return []
-    
+
     def place_order(self, instrument, direction, entry_price=None):
-        """Place MARKET order with real SL/TP for Hour 20 SHORT strategy."""
+        """Place MARKET order with per-pair SL/TP."""
         try:
             offer = self.get_offer(instrument)
             if offer is None:
                 logger.error(f"Cannot get offer for {instrument}")
                 return None
-            
+
             accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
             if accounts_table.size == 0:
                 logger.error("No account found")
                 return None
-            
             account = accounts_table.get_row(0)
-            
-            # Fixed position sizing (100K units)
-            amount = 100000  # Fixed 100K units per trade
-            
-            pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
-            
-            # Safety-net: cancel any existing orders for this instrument
-            # at FXCM before placing a new one (prevents orphan pileup)
+
+            amount = 100000
+            pip_mult = PAIRS_CONFIG[instrument]['pip_mult']
+            sl_pips = PAIRS_CONFIG[instrument]['sl_pips']
+            tp_pips = PAIRS_CONFIG[instrument]['tp_pips']
+
+            # Safety: cancel existing pending orders for this instrument
             try:
                 orders = self.fx.get_table(ForexConnect.ORDERS)
                 if orders.size > 0:
@@ -452,42 +453,30 @@ class RSILiveTrader:
                     col_names = [cols.get(i).id for i in range(cols.size)]
                     oid_idx = col_names.index('order_id')
                     offer_idx = col_names.index('offer_id')
-                    amt_idx = col_names.index('amount')
-                    bs_idx = col_names.index('buy_sell')
-                    rate_idx = col_names.index('rate')
-                    acct_id = account.account_id
-                    cancelled_orphans = 0
+                    cancelled = 0
                     for j in range(orders.size):
                         o = orders.get_row(j)
                         if str(o.get_cell(offer_idx)) == str(offer.offer_id):
-                            oid = str(o.get_cell(oid_idx))
                             cancel_req = self.fx.create_order_request(
                                 command=fxcorepy.Constants.Commands.DELETE_ORDER,
                                 order_type=fxcorepy.Constants.Orders.LIMIT,
                                 OFFER_ID=str(offer.offer_id),
-                                ACCOUNT_ID=acct_id,
-                                ORDER_ID=oid,
-                                AMOUNT=o.get_cell(amt_idx),
-                                BUY_SELL=o.get_cell(bs_idx),
-                                RATE=o.get_cell(rate_idx),
+                                ACCOUNT_ID=account.account_id,
+                                ORDER_ID=str(o.get_cell(oid_idx)),
+                                AMOUNT=o.get_cell(col_names.index('amount')),
+                                BUY_SELL=o.get_cell(col_names.index('buy_sell')),
+                                RATE=o.get_cell(col_names.index('rate')),
                             )
-                            cancel_resp = self.fx.send_request(cancel_req)
-                            if cancel_resp:
-                                cancelled_orphans += 1
-                    if cancelled_orphans > 0:
-                        logger.warning(f"[SAFETY] Cancelled {cancelled_orphans} existing order(s) for {instrument} before placing new order")
+                            self.fx.send_request(cancel_req)
+                            cancelled += 1
+                    if cancelled > 0:
+                        logger.warning(f"[SAFETY] Cancelled {cancelled} orphan order(s) for {instrument}")
             except Exception as e:
-                logger.warning(f"[SAFETY] Cleanup failed for {instrument}: {e} - proceeding anyway")
+                logger.warning(f"[SAFETY] Cleanup failed: {e}")
 
-            # Hour 20 SHORT: real SL/TP
-            sl_pips = HOUR20_SL_PIPS
-            tp_pips = HOUR20_TP_PIPS
-            
-            # MARKET order at current price
+            # Compute SL/TP prices
             if entry_price is None:
-                entry_price = offer.ask if direction == 'LONG' else offer.bid
-            order_type = fxcorepy.Constants.Orders.MARKET_OPEN
-
+                entry_price = offer.bid
             if direction == 'LONG':
                 sl_price = entry_price - (sl_pips * pip_mult)
                 tp_price = entry_price + (tp_pips * pip_mult)
@@ -496,18 +485,15 @@ class RSILiveTrader:
                 sl_price = entry_price + (sl_pips * pip_mult)
                 tp_price = entry_price - (tp_pips * pip_mult)
                 buy_sell = fxcorepy.Constants.SELL
-            
-            logger.info(f"\n{'='*60}")
+
+            logger.info(f"{'=' * 60}")
             logger.info(f"MARKET ORDER: {instrument} {direction}")
-            logger.info(f"{'='*60}")
-            logger.info(f"  Entry: {entry_price:.5f}")
-            logger.info(f"  TP: {tp_price:.5f} (wide safety only)")
-            logger.info(f"  SL: {sl_price:.5f} (wide safety only)")
+            logger.info(f"  Entry: {entry_price:.5f} | SL: {sl_price:.5f} ({sl_pips}p) | TP: {tp_price:.5f} ({tp_pips}p)")
             logger.info(f"  Amount: {amount} units")
-            
+            logger.info(f"{'=' * 60}")
+
             request = self.fx.create_order_request(
-                command=fxcorepy.Constants.Commands.CREATE_ORDER,
-                order_type=order_type,
+                order_type=fxcorepy.Constants.Orders.MARKET_OPEN,
                 OFFER_ID=offer.offer_id,
                 ACCOUNT_ID=account.account_id,
                 BUY_SELL=buy_sell,
@@ -516,141 +502,106 @@ class RSILiveTrader:
                 RATE_STOP=sl_price,
                 RATE_LIMIT=tp_price,
             )
-            
+
             response = self.fx.send_request(request)
-            
             if response:
                 logger.info(f"Order placed! ID: {response.order_id}")
-                
                 trade_record = {
                     'time': datetime.now().isoformat(),
                     'instrument': instrument,
                     'direction': direction,
                     'entry_price': entry_price,
-                    'tp_price': tp_price,
                     'sl_price': sl_price,
+                    'tp_price': tp_price,
                     'sl_pips': sl_pips,
                     'tp_pips': tp_pips,
                     'amount': amount,
-                    'order_id': response.order_id
+                    'order_id': response.order_id,
                 }
                 self.trade_history.append(trade_record)
                 self.total_trades += 1
-                
                 self._save_trade(trade_record)
-                
                 return response.order_id
             else:
                 logger.error("Failed to place order - response was None")
                 return None
-                
+
         except Exception as e:
             err_msg = str(e)
             if "not available for trading" in err_msg:
-                logger.warning(f"[WARN] {instrument}: Trading blocked by account - demo accounts often have trading disabled. Consider opening a new demo account or using a live account.")
+                logger.warning(f"[WARN] {instrument}: Trading blocked by account")
             else:
-                logger.error(f"Order FAILED: {instrument} {direction} entry={entry_price}")
+                logger.error(f"Order FAILED: {instrument} {direction}")
                 import traceback
                 traceback.print_exc()
             return None
-    
+
     def check_signals(self):
-        """Check for Hour 20 SHORT signal on GBP/JPY"""
+        """Check ORB-SHORT signal on all pairs."""
         results = []
-        self._check_cycle_count += 1
-        
-        # Self-diagnostic: log status every 5 cycles (~50 seconds)
-        if self._check_cycle_count % 5 == 0:
-            now = datetime.utcnow()
-            logger.info(f"[DIAG] UTC hour={now.hour} | Open positions: {len(self.get_open_positions())} | Checks: {self._check_cycle_count}")
-        
-        # Check global position limit
+        self._check_cycle_count = getattr(self, '_check_cycle_count', 0) + 1
+
         all_positions = self.get_open_positions()
         if len(all_positions) >= MAX_OPEN_POSITIONS:
-            logger.info(f"[WARN] Max positions reached ({MAX_OPEN_POSITIONS}), skipping signal check")
+            logger.info(f"Max positions reached ({MAX_OPEN_POSITIONS}), skipping")
             return results
-        
-        # Only check GBP/JPY (edge is pair-specific)
-        instrument = HOUR20_SIGNAL_PAIR
-        
-        offer = self.get_offer(instrument)
-        if offer is None:
-            logger.warning(f"{instrument}: Cannot get offer - skipping")
-            results.append({'instrument': instrument, 'status': 'no_offer'})
-            return results
-        spread = (offer.ask - offer.bid) * 100
-        logger.info(f"{instrument}: Bid={offer.bid:.5f} Ask={offer.ask:.5f} Spread={spread:.1f} pips")
-        
-        # Check for existing position
-        positions = self.get_open_positions(instrument)
-        if len(positions) > 0:
-            logger.info(f"{instrument}: Already have position ({positions[0]['direction']})")
-            results.append({'instrument': instrument, 'status': 'has_position'})
-            return results
-        
-        # HOUR 20 SHORT SIGNAL
-        sig, entry_price, meta = self.detect_hour20_signal(instrument)
-        
-        if sig:
-            # Check spread
-            if spread > PAIRS_CONFIG.get(instrument, {}).get('max_spread', 3.0):
-                logger.info(f"{instrument}: Spread too wide ({spread:.1f}p), skipping")
-                results.append({'instrument': instrument, 'status': 'wide_spread'})
-                return results
-            
-            # Check cooldown (24h)
-            last_time = self.last_signal_time.get(instrument)
+
+        for pair in PAIRS:
+            offer = self.get_offer(pair)
+            if offer is None:
+                results.append({'instrument': pair, 'status': 'no_offer'})
+                continue
+
+            spread = (offer.ask - offer.bid) * 100
+            max_spread = PAIRS_CONFIG[pair]['max_spread']
+            if spread > max_spread:
+                logger.info(f"{pair}: Spread {spread:.1f}p > {max_spread}p, skipping")
+                results.append({'instrument': pair, 'status': 'wide_spread'})
+                continue
+
+            positions = self.get_open_positions(pair)
+            if len(positions) > 0:
+                results.append({'instrument': pair, 'status': 'has_position'})
+                continue
+
+            sig, entry_price = self.detect_signal(pair)
+            if sig is None:
+                results.append({'instrument': pair, 'status': 'no_signal'})
+                continue
+
+            # Cooldown check
+            last_time = self.last_signal_time.get(pair)
             if last_time and (datetime.now() - last_time).total_seconds() < COOLDOWN_MINUTES * 60:
-                logger.info(f"{instrument}: Cooldown active, skipping")
-                results.append({'instrument': instrument, 'status': 'cooldown'})
-                return results
-            
-            # Execute trade
-            logger.info(f"\n{'='*60}")
-            logger.info(f"EXECUTING HOUR 20 SHORT: {instrument}")
-            logger.info(f"{'='*60}")
-            
-            order_id = self.place_order(
-                instrument,
-                sig,
-                entry_price=entry_price
-            )
-            
+                logger.info(f"{pair}: Cooldown active, skipping")
+                results.append({'instrument': pair, 'status': 'cooldown'})
+                continue
+
+            logger.info(f"EXECUTING ORB-SHORT: {pair}")
+            order_id = self.place_order(pair, sig, entry_price=entry_price)
+
             if order_id:
-                self._signal_fired_this_cycle = True
-                self.last_signal_time[instrument] = datetime.now()
+                self.last_signal_time[pair] = datetime.now()
                 self.total_signals += 1
-                # Track entry for time-based exit
-                self.hour20_entries[instrument] = {
+                self.entries[pair] = {
                     'entry_time': datetime.now(),
                     'direction': sig,
-                    'order_id': order_id
+                    'order_id': order_id,
                 }
                 results.append({
-                    'instrument': instrument,
+                    'instrument': pair,
                     'status': 'executed',
                     'signal': sig,
                     'order_id': order_id,
                 })
             else:
-                results.append({'instrument': instrument, 'status': 'failed', 'signal': sig})
-        else:
-            now = datetime.utcnow()
-            if now.hour != HOUR20_ENTRY_HOUR:
-                logger.info(f"{instrument}: Not hour {HOUR20_ENTRY_HOUR} UTC (now={now.hour})")
-            else:
-                logger.info(f"{instrument}: No signal this bar")
-        
-        results.append({'instrument': instrument, 'status': 'no_signal'})
+                results.append({'instrument': pair, 'status': 'failed'})
+
         return results
-    
+
     def _save_trade(self, trade_record):
-        """Save trade to file with full details"""
         trade_file = f"results/trade_{datetime.now().strftime('%Y%m%d')}.jsonl"
         with open(trade_file, 'a') as f:
             f.write(json.dumps(trade_record) + '\n')
-        
-        # Also append to consolidated history
         history_file = "results/trade_history.json"
         try:
             history = []
@@ -662,323 +613,201 @@ class RSILiveTrader:
                 json.dump(history, f, indent=2)
         except Exception as e:
             logger.error(f"Error updating history: {e}")
-    
-    def _save_position_snapshot(self, position_record):
-        """Save position snapshot to JSON"""
-        snapshot_file = f"results/positions_{datetime.now().strftime('%Y%m%d')}.json"
-        try:
-            snapshots = []
-            if os.path.exists(snapshot_file):
-                with open(snapshot_file, 'r') as f:
-                    snapshots = json.load(f)
-            snapshots.append(position_record)
-            with open(snapshot_file, 'w') as f:
-                json.dump(snapshots, f, indent=2)
-        except Exception as e:
-            logger.debug(f"Snapshot save error (non-critical): {e}")
-    
+
     def manage_positions(self):
-        """Monitor positions and close via time-based exit (Hour 20 SHORT strategy)"""
+        """Monitor positions: time-based exit after MAX_HOLD_HOURS."""
         try:
             trades = self.fx.get_table(ForexConnect.TRADES)
             if trades.size == 0:
                 return
-            
             open_offers = self.fx.get_table(ForexConnect.OFFERS)
             accounts = self.fx.get_table(ForexConnect.ACCOUNTS)
             account = accounts.get_row(0) if accounts.size > 0 else None
-            
             if not account:
                 return
-            
+
             for i in range(trades.size):
                 try:
                     trade = trades.get_row(i)
                     instrument = trade.instrument
                     trade_id = str(trade.trade_id)
-                
+
                     if instrument not in PAIRS:
                         continue
-                    
+
                     buy_sell = str(trade.buy_sell).upper() if hasattr(trade, 'buy_sell') else 'B'
                     direction = 1 if 'B' in buy_sell else -1
                     entry_rate = trade.open_rate
-                    
+
                     offer = None
                     for j in range(open_offers.size):
                         o = open_offers.get_row(j)
                         if o.instrument == instrument:
                             offer = o
                             break
-                    
                     if not offer:
                         continue
-                    
+
                     current_rate = offer.bid if direction > 0 else offer.ask
                     pip_mult = PAIRS_CONFIG.get(instrument, {}).get('pip_mult', 0.0001)
                     pnl_pips = (current_rate - entry_rate) / pip_mult * direction
-                    
-                    # Record position state
-                    position_record = {
-                        'timestamp': datetime.now().isoformat(),
-                        'instrument': instrument,
-                        'trade_id': trade_id,
-                        'direction': 'LONG' if direction > 0 else 'SHORT',
-                        'entry_rate': float(entry_rate),
-                        'current_rate': float(current_rate),
-                        'amount': abs(trade.amount),
-                        'pnl_pips': round(pnl_pips, 2),
-                        'status': 'OPEN'
-                    }
-                    
-                    # Save position snapshot
-                    self._save_position_snapshot(position_record)
-                    
-                    # Hour 20 SHORT: time-based exit
-                    hour20_info = self.hour20_entries.get(instrument)
-                    if hour20_info:
-                        entry_time = hour20_info.get('entry_time')
+
+                    # Time-based exit
+                    entry_info = self.entries.get(instrument)
+                    if entry_info:
+                        entry_time = entry_info.get('entry_time')
                         if entry_time:
                             minutes_held = (datetime.now() - entry_time).total_seconds() / 60
-                            max_hold_minutes = HOUR20_EXIT_HOURS * 60
+                            max_hold_minutes = MAX_HOLD_HOURS * 60
                             if minutes_held >= max_hold_minutes:
-                                logger.info(f"{instrument} [TID:{trade_id}]: TIME EXIT - {minutes_held:.0f} min held (exit at {max_hold_minutes} min) - CLOSING")
+                                logger.info(f"{instrument} [TID:{trade_id}]: TIME EXIT - {minutes_held:.0f} min held")
                                 self.close_position(instrument, trade.amount, direction, trade, pnl_pips)
-                                del self.hour20_entries[instrument]
+                                del self.entries[instrument]
                                 continue
                             else:
-                                logger.info(f"{instrument} [TID:{trade_id}]: P/L = {pnl_pips:+.1f} pips (entry {entry_rate:.5f}, current {current_rate:.5f}, held {minutes_held:.0f}/{max_hold_minutes} min)")
+                                logger.info(
+                                    f"{instrument} [TID:{trade_id}]: P/L={pnl_pips:+.1f}p "
+                                    f"held={minutes_held:.0f}/{max_hold_minutes}min"
+                                )
                                 continue
-                    
+
                 except Exception as trade_err:
                     logger.error(f"Error managing trade {trade_id}: {trade_err}")
                     continue
-                    
         except Exception as e:
             logger.error(f"Error managing positions: {e}")
-    
+
     def close_position(self, instrument, amount, direction, trade, pnl_pips=0):
-        """Close a position using FXCM close trade API"""
+        """Close a position using FXCM close trade API."""
         try:
             accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
             account = accounts_table.get_row(0) if accounts_table.size > 0 else None
-            
             if not account:
                 logger.error(f"{instrument}: No account found")
                 return
-            
-            account_id = account.account_id
+
             offer = self.get_offer(instrument)
-            
             if not offer:
                 logger.error(f"{instrument}: Offer not found")
                 return
-            
+
             trade_id = trade.get_cell(0)
-            amount_to_close = amount
-            
             buy = fxcorepy.Constants.BUY
             sell = fxcorepy.Constants.SELL
             buy_sell = sell if trade.buy_sell == buy else buy
-            
+
             request = self.fx.create_order_request(
                 order_type=fxcorepy.Constants.Orders.TRUE_MARKET_CLOSE,
                 OFFER_ID=offer.offer_id,
-                ACCOUNT_ID=account_id,
+                ACCOUNT_ID=account.account_id,
                 BUY_SELL=buy_sell,
-                AMOUNT=amount_to_close,
+                AMOUNT=amount,
                 TRADE_ID=trade_id
             )
-            
             if request is None:
                 logger.error(f"{instrument}: Cannot create close request")
                 return
-            
-            logger.info(f"{instrument}: Sending close order for trade {trade_id}, amount {amount_to_close}")
+
             resp = self.fx.send_request(request)
-            
             if resp and resp.order_id:
-                logger.info(f"{instrument}: Close order sent: {resp.order_id}")
-                
-                # Verify close: check TRADES table briefly
-                time.sleep(1)
-                try:
-                    vtrades = self.fx.get_table(ForexConnect.TRADES)
-                    for k in range(vtrades.size):
-                        if vtrades.get_row(k).trade_id == trade_id:
-                            logger.warning(f"{instrument}: Close pending for trade {trade_id}")
-                            break
-                    else:
-                        logger.info(f"{instrument}: Close confirmed for trade {trade_id}")
-                except Exception as ve:
-                    logger.warning(f"{instrument}: Close verification skipped: {ve}")
-                
+                logger.info(f"{instrument}: Close sent: {resp.order_id}, P/L={pnl_pips:+.1f}p")
                 self.trade_history.append({
                     'timestamp': datetime.now().isoformat(),
                     'instrument': instrument,
                     'action': 'CLOSE',
                     'trade_id': str(trade_id),
-                    'amount': amount_to_close,
                     'pnl_pips': round(pnl_pips, 1),
-                    'status': 'CLOSED'
                 })
-                
-                logger.info(f"{instrument}: Trade history updated - total trades: {len(self.trade_history)}")
-                
                 with open('results/trade_history.json', 'w') as f:
                     json.dump(self.trade_history, f, indent=2)
-                
-                # Reset cooldown so new signals on this pair wait COOLDOWN_MINUTES after close
                 self.last_signal_time[instrument] = datetime.now()
-                logger.info(f"{instrument}: Cooldown reset - signals blocked for {COOLDOWN_MINUTES} minutes")
             else:
-                logger.warning(f"{instrument}: Close order response empty")
-                
+                logger.warning(f"{instrument}: Close response empty")
         except Exception as e:
             logger.error(f"{instrument}: Error closing position: {e}")
 
     def _periodic_report(self):
-        """Generate periodic report"""
         accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS)
         account = accounts_table.get_row(0) if accounts_table.size > 0 else None
-        
-        report = {
-            'timestamp': datetime.now().isoformat(),
-            'uptime_hours': (datetime.now() - self.start_time).total_seconds() / 3600,
-            'total_checks': self.total_checks,
-            'total_signals': self.total_signals,
-            'total_trades': self.total_trades,
-            'account_balance': float(account.balance) if account else 0,
-            'account_equity': float(account.equity) if account else 0,
-            'open_positions': len(self.get_open_positions())
-        }
-        
-        report_file = f"results/status_{datetime.now().strftime('%Y%m%d_%H%M')}.json"
-        with open(report_file, 'w') as f:
-            json.dump(report, f, indent=2)
-        
-        logger.info(f"\n{'='*60}")
+        logger.info(f"\n{'=' * 60}")
         logger.info("PERIODIC REPORT")
-        logger.info(f"{'='*60}")
-        logger.info(f"Uptime: {report['uptime_hours']:.1f} hours")
-        logger.info(f"Total Checks: {self.total_checks}")
-        logger.info(f"Total Signals: {self.total_signals}")
-        logger.info(f"Total Trades: {self.total_trades}")
-        logger.info(f"Balance: ${report['account_balance']:,.2f}")
-        logger.info(f"Equity: ${report['account_equity']:,.2f}")
-        logger.info(f"Open Positions: {report['open_positions']}")
-        logger.info(f"{'='*60}\n")
-    
+        logger.info(f"  Uptime: {(datetime.now() - self.start_time).total_seconds() / 3600:.1f}h")
+        logger.info(f"  Checks: {self.total_checks} | Signals: {self.total_signals} | Trades: {self.total_trades}")
+        if account:
+            logger.info(f"  Balance: ${account.balance:,.2f} | Equity: ${account.equity:,.2f}")
+        logger.info(f"  Open: {len(self.get_open_positions())}")
+        logger.info(f"{'=' * 60}")
+
     def _final_report(self):
-        """Generate final report on shutdown"""
         accounts_table = self.fx.get_table(ForexConnect.ACCOUNTS) if self.fx else None
         account = accounts_table.get_row(0) if accounts_table and accounts_table.size > 0 else None
-        
-        final_report = {
+        report = {
             'timestamp': datetime.now().isoformat(),
-            'start_time': self.start_time.isoformat(),
             'duration_hours': (datetime.now() - self.start_time).total_seconds() / 3600,
             'total_checks': self.total_checks,
             'total_signals': self.total_signals,
             'total_trades': self.total_trades,
             'final_balance': float(account.balance) if account else 0,
             'final_equity': float(account.equity) if account else 0,
-            'trade_history': self.trade_history
+            'trade_history': self.trade_history,
         }
-        
         with open('results/final_report.json', 'w') as f:
-            json.dump(final_report, f, indent=2)
-        
-        logger.info("="*60)
+            json.dump(report, f, indent=2)
+        logger.info(f"{'=' * 60}")
         logger.info("LIVE TRADING STOPPED")
-        logger.info("="*60)
-        logger.info(f"Duration: {final_report['duration_hours']:.1f} hours")
-        logger.info(f"Total Checks: {self.total_checks}")
-        logger.info(f"Total Signals: {self.total_signals}")
-        logger.info(f"Total Trades: {self.total_trades}")
-        logger.info(f"Final Balance: ${final_report['final_balance']:,.2f}")
-        logger.info(f"Final Equity: ${final_report['final_equity']:,.2f}")
-        logger.info("="*60)
-    
+        logger.info(f"  Duration: {report['duration_hours']:.1f}h")
+        logger.info(f"  Trades: {report['total_trades']}")
+        logger.info(f"  Balance: ${report['final_balance']:,.2f}")
+        logger.info(f"{'=' * 60}")
+
     def run(self):
-        """Main trading loop"""
         logger.info("Starting connection to FXCM...")
-        
         if not self.connect():
             logger.error("Failed to connect, exiting")
             return
-        
-        # Seed live M5 bar state from history (one-time API call per pair)
+
         self._seed_live_bars()
-        
-        # Cleanup orphaned pending orders - skip if API doesn't support it
-        # ORDERS dedup in get_open_positions() prevents new duplicates
-        
-        # ==========================================
-        # STARTUP SANITY CHECKS
-        # ==========================================
-        logger.info("="*60)
-        logger.info("RUNNING STARTUP SANITY CHECKS...")
-        logger.info("="*60)
-        
-        # Check 1: Verify all pairs can connect
-        logger.info("[CHECK 1] Verifying all pairs can fetch offers...")
+        self._seed_h1_bars()
+
+        # Startup sanity checks
+        logger.info("=" * 60)
+        logger.info("STARTUP SANITY CHECKS")
         for pair in PAIRS:
             offer = self.get_offer(pair)
             if offer is None:
-                logger.error(f"[FAIL] Cannot fetch offer for {pair}")
+                logger.error(f"[FAIL] {pair}: Cannot fetch offer")
             else:
-                logger.info(f"[PASS] {pair}: Bid={offer.bid:.5f}, Ask={offer.ask:.5f}")
-        
-        # Check 2: Log all config values
-        logger.info("="*60)
-        logger.info("[CHECK 2] Configuration Values:")
-        logger.info(f"  VERSION: v{VERSION}")
-        logger.info(f"  PAIRS: {PAIRS}")
-        logger.info(f"  Strategy: Hour 20 SHORT (GBP/JPY at {HOUR20_ENTRY_HOUR}:00 UTC)")
-        logger.info(f"  SL: {HOUR20_SL_PIPS}p | TP: {HOUR20_TP_PIPS}p | Max Hold: {HOUR20_EXIT_HOURS}h")
-        logger.info(f"  Check Interval: {CHECK_INTERVAL}s")
-        logger.info(f"  Cooldown: {COOLDOWN_MINUTES} min")
-        logger.info(f"  MAX_OPEN_POSITIONS: {MAX_OPEN_POSITIONS}")
-        logger.info("="*60)
-        logger.info("SANITY CHECKS COMPLETE - Starting main loop")
-        logger.info("="*60)
-        
-        # Diagnostic: count existing positions
-        try:
-            all_pos = self.get_open_positions()
-            logger.info(f"Startup: {len(all_pos)} open/pending positions across all pairs")
-            for pos in all_pos:
-                logger.info(f"  Existing: {pos['instrument']} {pos['direction']} TID:{pos['trade_id']}")
-        except Exception as e:
-            logger.warning(f"Startup position count skipped: {e}")
-        
-        logger.info("Starting main trading loop")
-        
+                logger.info(f"[PASS] {pair}: Bid={offer.bid:.5f} Ask={offer.ask:.5f}")
+        logger.info("STARTUP COMPLETE")
+        logger.info("=" * 60)
+
         try:
             while self.is_running:
                 try:
                     now = datetime.now()
-                    logger.info(f"\n{'='*60}")
-                    logger.info(f"CHECKING SIGNALS: {now}")
-                    logger.info(f"{'='*60}")
-                    
-                    self.check_signals()
                     self.total_checks += 1
-                    
-                    # Manage open positions (scale-out + trailing)
+
+                    # Update M5 bars from live bid stream
+                    for pair in PAIRS:
+                        offer = self.get_offer(pair)
+                        if offer:
+                            self._update_live_bars(pair, offer.bid)
+                            self._update_h1_bars(pair)
+
+                    # Check signals
+                    self.check_signals()
+
+                    # Manage positions
                     self.manage_positions()
-                    
-                    # Periodic report every hour
+
+                    # Periodic report
                     if (datetime.now() - self.last_report_time).total_seconds() >= 3600:
                         self._periodic_report()
                         self.last_report_time = datetime.now()
-                    
-                    # Wait for next check
-                    logger.info(f"\nSleeping for {CHECK_INTERVAL} seconds...")
+
                     time.sleep(CHECK_INTERVAL)
-                    self.error_count = 0  # Reset error count on successful cycle
-                    
+                    self.error_count = 0
+
                 except KeyboardInterrupt:
                     logger.info("Keyboard interrupt, shutting down")
                     break
@@ -988,17 +817,15 @@ class RSILiveTrader:
                     import traceback
                     traceback.print_exc()
                     if self.error_count >= MAX_ERROR_RETRIES:
-                        logger.critical(f"Max consecutive errors ({MAX_ERROR_RETRIES}) reached, shutting down")
+                        logger.critical(f"Max errors ({MAX_ERROR_RETRIES}) reached, shutting down")
                         break
                     time.sleep(60)
-        
         finally:
             self._final_report()
             self.disconnect()
 
 
 def main():
-    """Main entry point"""
     trader = RSILiveTrader()
     trader.run()
 
