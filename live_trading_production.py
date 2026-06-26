@@ -198,7 +198,7 @@ class RSILiveTrader:
                 date_from = date_to - timedelta(hours=hours)
             else:
                 date_from = date_to - timedelta(days=days)
-            tf_lower = timeframe.upper()
+            tf_lower = timeframe
             if hasattr(self.fx, '_com'):
                 com = self.fx._com
                 if com is None or not hasattr(com, 'timeframe_factory') or com.timeframe_factory is None:
@@ -232,7 +232,7 @@ class RSILiveTrader:
         logger.info("[SEED] Initializing M5 bar state from history...")
         for pair in PAIRS:
             try:
-                df = self.get_historical_data(pair, 'M5', hours=1)
+                df = self.get_historical_data(pair, 'm5', hours=1)
                 if df is None or len(df) < 2:
                     logger.error(f"[SEED] {pair}: insufficient history")
                     continue
@@ -303,7 +303,7 @@ class RSILiveTrader:
 
                 # Fallback: build H1 from M5 data
                 logger.info(f"[SEED] {pair}: H1 API unavailable, building from M5 data...")
-                df_m5 = self.get_historical_data(pair, 'M5', hours=3)
+                df_m5 = self.get_historical_data(pair, 'm5', hours=3)
                 if df_m5 is None or len(df_m5) < 36:
                     logger.error(f"[SEED] {pair}: insufficient M5 data for H1 fallback")
                     continue
